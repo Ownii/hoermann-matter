@@ -16,7 +16,7 @@
 ## Grundsatzentscheidungen
 - esp-matter / ESP-IDF, Matter über WLAN - offizielles SDK, S3 hat kein Thread.
 - Eigene Firmware ersetzt ESPHome, kein matterbridge/MQTT - weniger bewegliche Teile.
-- Antrieb Serie 4 (UAP1-HCP-Emulation) - Protokoll aus HCPBridgeMqtt portiert.
+- Antrieb Serie 4 (UAP1-HCP-Emulation) - Protokoll wie in HCPBridgeMqtt (Modbus RTU).
 - Matter-Gerätetyp Window Covering (Lift, Position %) - überall unterstützt; Darstellung als Rollladen wird hingenommen.
 - Zusätzlich Antriebslicht als On/Off-Licht; keine Lüftungs-/Halböffnungs-Schalter.
 - OTA herstellerspezifisch: Push per HTTP-Upload, Image-Signatur gegen eingebauten Schlüssel geprüft; kein Matter-OTA (Test-VID nicht im DCL, Controller kein OTA Provider).

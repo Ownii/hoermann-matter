@@ -80,6 +80,10 @@ extern "C" void app_main()
 
     ESP_ERROR_CHECK(esp_matter::start(nullptr));
 
+    // No line editing. Matter only turns it off when no terminal answers at boot; with it on, every
+    // prompt asks for the cursor position and swallows input if nothing answers, as in
+    // tools/hoermann_sim.py after the monitor was closed.
+    linenoiseSetDumbMode(1);
     console::wifi_register_commands();
     ESP_ERROR_CHECK(console::init());
 

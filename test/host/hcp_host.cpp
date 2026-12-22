@@ -54,13 +54,15 @@ int main() {
             std::printf("HCP> ");
             for (uint8_t byte : reply) std::printf("%02x", byte);
             std::puts(reply.empty() ? "-" : "");
-        } else if (line.rfind("cmd ", 0) == 0) {
-            std::puts(command(engine, line.substr(4)) ? "OK" : "ERR unknown command");
+        } else if (line.rfind("cmd ", 0) == 0 && command(engine, line.substr(4))) {
+            std::puts("OK");
         } else if (line == "state") {
             const hcp::Status& s = engine.status();
             std::printf("STATE pos=%ld target=%ld state=%s light=%d valid=%d\n",
                         std::lround(s.currentPosition * 100), std::lround(s.targetPosition * 100), name(s.state),
                         s.lightOn, s.valid);
+        } else {
+            std::printf("ERR %s\n", line.c_str());
         }
         std::fflush(stdout);
     }

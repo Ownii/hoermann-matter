@@ -5,6 +5,7 @@
   uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem101
 
 Interactive: remote open|close|stop, light, quiet <seconds>, q
+Needs Python >= 3.10.
 """
 import argparse
 import queue
@@ -17,6 +18,7 @@ SLAVE, BROADCAST = 2, 0
 COMMAND_ADDR, STATUS_ADDR, READ_ADDR = 0x9C41, 0x9D31, 0x9CB9
 TICK_S = 0.05
 REPLY_TIMEOUT_S = 0.5
+HELP = "commands: remote open|close|stop, light, quiet <seconds>, q"
 
 OPENING, CLOSING, OPEN, CLOSED, STOPPED = 0x01, 0x02, 0x20, 0x40, 0x00
 NAMES = {OPENING: "opening", CLOSING: "closing", OPEN: "open", CLOSED: "closed", STOPPED: "stopped"}
@@ -40,7 +42,12 @@ class HostTransport:
 
     def close(self):
         self.process.stdin.close()
-        self.process.wait(timeout=5)
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        self.process.stdout.close()
 
 
 class SerialTransport:
@@ -63,12 +70,12 @@ class SerialTransport:
 
 
 def exchange(link, line, prefix):
-    """Sends a line, returns the rest of the first reply line with `prefix`, None on timeout."""
+    """Sends a line, returns the rest of the first reply line with `prefix`, None on timeout or ERR."""
     link.send(line)
     deadline = time.monotonic() + REPLY_TIMEOUT_S
     while time.monotonic() < deadline:
         reply = link.readline()
-        if not reply:
+        if not reply or reply.startswith("ERR"):
             break
         if reply.startswith(prefix):
             return reply[len(prefix):].strip()
@@ -144,6 +151,9 @@ class Drive:
         else:
             self.close()
 
+    def toggle_light(self):
+        self.light = not self.light
+
     def press(self, reg2, reg3):
         """Acts on the start values of a key press; end values are ignored."""
         if reg2 == 0x0210:
@@ -153,7 +163,7 @@ class Drive:
         elif reg2 == 0x0240:
             self.impulse()
         elif (reg2, reg3) == (0x0100, 0x0200):
-            self.light = not self.light
+            self.toggle_light()
 
 
 class Master:
@@ -221,13 +231,16 @@ class Master:
             case ["remote", "stop"]:
                 self.drive.stop()
             case ["light"]:
-                self.drive.light = not self.drive.light
-            case ["quiet", seconds] if seconds.replace(".", "", 1).isdigit():
-                self.quiet_until = time.monotonic() + float(seconds)
+                self.drive.toggle_light()
+            case ["quiet", seconds]:
+                try:
+                    self.quiet_until = time.monotonic() + float(seconds)
+                except ValueError:
+                    print(HELP)
             case []:
                 pass
             case _:
-                print("commands: remote open|close|stop, light, quiet <seconds>, q")
+                print(HELP)
 
 
 def main():

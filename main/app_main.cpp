@@ -26,7 +26,7 @@ extern "C" void linenoiseSetReadCharacteristics()
     linenoiseSetReadFunction([](int fd, void *buf, size_t len) -> ssize_t {
         ssize_t n;
         while ((n = read(fd, buf, len)) <= 0) {
-            vTaskDelay(1);
+            vTaskDelay(pdMS_TO_TICKS(200));
         }
         return n;
     });

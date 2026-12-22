@@ -23,7 +23,7 @@ tools/gen_secrets.sh
 
 ```sh
 make fw              # firmware, build/hoermann-matter.bin (signed)
-make test host e2e   # host tests, no ESP toolchain needed
+make test e2e        # host tests, no ESP toolchain needed
 ```
 
 ## First flash over USB

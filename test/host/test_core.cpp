@@ -1,0 +1,267 @@
+#include <cstdio>
+#include <vector>
+
+#include "core/hoermann.h"
+
+using hcp::DoorState;
+using Bytes = std::vector<uint8_t>;
+using Regs = std::vector<uint16_t>;
+
+static int failures = 0;
+#define CHECK(cond) \
+    do { if (!(cond)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
+
+static Bytes frame(Bytes b) {
+    uint16_t crc = hcp::crc16(b.data(), b.size());
+    b.push_back(crc & 0xFF);
+    b.push_back(crc >> 8);
+    return b;
+}
+
+static void put(Bytes& b, uint16_t v) {
+    b.push_back(v >> 8);
+    b.push_back(v & 0xFF);
+}
+
+static Bytes send(hcp::Engine& e, const Bytes& f, uint32_t now = 0) {
+    return e.handleFrame(f.data(), f.size(), now);
+}
+
+static Bytes readWrite(uint8_t addr, uint16_t readQty, const Regs& values) {
+    Bytes b{addr, 0x17};
+    put(b, 0x9CB9);
+    put(b, readQty);
+    put(b, 0x9C41);
+    put(b, values.size());
+    b.push_back(values.size() * 2);
+    for (uint16_t v : values) put(b, v);
+    return frame(b);
+}
+
+static Regs regs(const Bytes& r) {
+    Regs out;
+    if (r.size() < 5 || r != frame(Bytes(r.begin(), r.end() - 2))) return out;
+    for (size_t i = 3; i + 1 < r.size() - 2; i += 2) out.push_back(r[i] << 8 | r[i + 1]);
+    return out;
+}
+
+// command poll; returns reply registers 2 and 3
+static Regs poll(hcp::Engine& e, uint32_t now) {
+    Regs r = regs(send(e, readWrite(2, 8, {0x0000, 0x0000}), now));
+    CHECK(r.size() == 8);
+    r.resize(8);
+    return {r[2], r[3]};
+}
+
+static Bytes statusFrame(uint8_t addr, uint16_t position, uint16_t state, uint16_t light = 0) {
+    Bytes b{addr, 0x10};
+    put(b, 0x9D31);
+    put(b, 9);
+    b.push_back(18);
+    for (uint16_t v : Regs{0, position, state, 0, 0, 0, light, 0, 0}) put(b, v);
+    return frame(b);
+}
+
+// position in half percent (register byte), state = high byte of register 2
+static void broadcast(hcp::Engine& e, uint8_t position, uint8_t state) {
+    send(e, statusFrame(0, position, state << 8));
+}
+
+static void crc_known_vector() {
+    Bytes f = frame({0x01, 0x03, 0x00, 0x00, 0x00, 0x0A});
+    CHECK(f[6] == 0xC5 && f[7] == 0xCD);
+}
+
+static void bad_crc_ignored() {
+    hcp::Engine e;
+    Bytes f = readWrite(2, 8, {0, 0});
+    f.back() ^= 1;
+    CHECK(send(e, f).empty());
+    CHECK(!e.status().valid);
+}
+
+static void other_address_ignored() {
+    hcp::Engine e;
+    CHECK(send(e, readWrite(3, 8, {0, 0})).empty());
+    CHECK(!e.status().valid);
+}
+
+static void malformed_ignored() {
+    hcp::Engine e;
+    CHECK(send(e, {}).empty());
+    CHECK(send(e, frame({2, 0x17})).empty());
+    CHECK(send(e, frame({2, 0x10, 0x9D, 0x31, 0x00, 0x09, 0x12})).empty());  // data missing
+    CHECK(send(e, frame({2, 0x10, 0x9D, 0x39, 0x00, 0x02, 0x04, 0, 0, 0, 0})).empty());  // past block end
+}
+
+static void bus_scan_reply() {
+    hcp::Engine e;
+    CHECK(regs(send(e, readWrite(2, 5, {0x1234, 0, 0}))) == (Regs{0x1200, 0x3405, 0x0430, 0x10FF, 0xA845}));
+}
+
+static void empty_poll_reply() {
+    hcp::Engine e;
+    CHECK(regs(send(e, readWrite(2, 2, {0x0500, 0x0000}))) == (Regs{0x0504, 0x0000}));
+}
+
+static void broadcast_updates_status_no_reply() {
+    hcp::Engine e;
+    CHECK(send(e, statusFrame(0, 0xC864, 0x0100, 0x0010), 42).empty());
+    CHECK(e.status().currentPosition == 0.5f);
+    CHECK(e.status().targetPosition == 1.0f);
+    CHECK(e.status().state == DoorState::Opening);
+    CHECK(e.status().lightOn);
+    CHECK(e.status().valid);
+    CHECK(e.status().lastFrameMs == 42);
+}
+
+static void addressed_fc10_echo() {
+    hcp::Engine e;
+    CHECK(send(e, statusFrame(2, 0, 0)) == frame({0x02, 0x10, 0x9D, 0x31, 0x00, 0x09}));
+}
+
+static void open_press_sequence() {
+    hcp::Engine e;
+    e.open(0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 50) == (Regs{0, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    CHECK(poll(e, 200) == (Regs{0, 0}));
+}
+
+static void light_toggle_values() {
+    hcp::Engine e;
+    e.setLight(true, 0);
+    CHECK(poll(e, 0) == (Regs{0x0100, 0x0200}));
+    CHECK(poll(e, 150) == (Regs{0x0800, 0x0200}));
+    e.setLight(false, 200);
+    CHECK(poll(e, 200) == (Regs{0, 0}));
+}
+
+static void command_expires_after_2s() {
+    hcp::Engine e;
+    e.open(0);
+    CHECK(poll(e, 3000) == (Regs{0, 0}));
+}
+
+static void command_queued_behind_running_press() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x01);
+    e.open(0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    e.stop(20);
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    CHECK(poll(e, 160) == (Regs{0x0240, 0}));
+}
+
+static void latest_pending_wins() {
+    hcp::Engine e;
+    e.close(0);
+    e.open(10);
+    CHECK(poll(e, 20) == (Regs{0x0210, 0}));
+}
+
+static void stop_only_when_moving() {
+    hcp::Engine e;
+    e.stop(0);
+    CHECK(poll(e, 0) == (Regs{0, 0}));
+}
+
+static void position_stop_on_reach() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x01);
+    e.setPosition(50, 0);
+    broadcast(e, 100, 0x01);
+    CHECK(poll(e, 10) == (Regs{0x0240, 0}));
+}
+
+static void position_equal_no_command() {
+    hcp::Engine e;
+    broadcast(e, 100, 0x00);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 0) == (Regs{0, 0}));
+}
+
+// A later open/close supersedes the intermediate target.
+static void position_target_dropped_by_new_command() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x01);
+    e.setPosition(50, 0);
+    e.open(10);
+    broadcast(e, 120, 0x01);
+    CHECK(poll(e, 20) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    CHECK(poll(e, 160) == (Regs{0, 0}));
+}
+
+static void position_target_dropped_on_expiry() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x00);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 3000) == (Regs{0, 0}));
+    broadcast(e, 60, 0x01);  // somebody else opens the door
+    broadcast(e, 120, 0x01);
+    CHECK(poll(e, 3010) == (Regs{0, 0}));
+}
+
+// Still closing when an upward target is set: must not turn into a stop.
+static void position_reversal_not_stopped() {
+    hcp::Engine e;
+    broadcast(e, 100, 0x02);
+    e.setPosition(80, 0);
+    broadcast(e, 96, 0x02);
+    CHECK(poll(e, 10) == (Regs{0x0210, 0}));
+}
+
+static void position_limits() {
+    hcp::Engine a, b;
+    a.setPosition(4, 0);
+    CHECK(poll(a, 0) == (Regs{0x0220, 0}));
+    b.setPosition(96, 0);
+    CHECK(poll(b, 0) == (Regs{0x0210, 0}));
+}
+
+static void state_decode() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x20);
+    CHECK(e.status().state == DoorState::Open);
+    broadcast(e, 0, 0x40);
+    CHECK(e.status().state == DoorState::Closed);
+    broadcast(e, 0, 0x02);
+    CHECK(e.status().state == DoorState::Closing);
+    broadcast(e, 0, 0x00);
+    CHECK(e.status().state == DoorState::Stopped);
+    broadcast(e, 0, 0x20);
+    send(e, statusFrame(0, 0, 0x0061));
+    CHECK(e.status().state == DoorState::Vent);
+}
+
+int main() {
+    crc_known_vector();
+    bad_crc_ignored();
+    other_address_ignored();
+    malformed_ignored();
+    bus_scan_reply();
+    empty_poll_reply();
+    broadcast_updates_status_no_reply();
+    addressed_fc10_echo();
+    open_press_sequence();
+    light_toggle_values();
+    command_expires_after_2s();
+    command_queued_behind_running_press();
+    latest_pending_wins();
+    stop_only_when_moving();
+    position_stop_on_reach();
+    position_equal_no_command();
+    position_target_dropped_by_new_command();
+    position_target_dropped_on_expiry();
+    position_reversal_not_stopped();
+    position_limits();
+    state_decode();
+    if (failures) {
+        std::printf("%d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("all tests passed\n");
+    return 0;
+}

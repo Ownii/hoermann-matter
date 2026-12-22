@@ -2,3 +2,6 @@ build/
 managed_components/
 sdkconfig
 sdkconfig.old
+build-host/
+build-sim/
+secrets/

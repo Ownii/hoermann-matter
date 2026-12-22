@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Simulates a Hörmann series 4 drive (Modbus RTU master) talking to the HCP slave.
+
+  tools/hoermann_sim.py --host build-host/hcp_host
+  uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem101
+
+Interactive: remote open|close|stop, light, quiet <seconds>, q
+"""
+import argparse
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+SLAVE, BROADCAST = 2, 0
+COMMAND_ADDR, STATUS_ADDR, READ_ADDR = 0x9C41, 0x9D31, 0x9CB9
+TICK_S = 0.05
+REPLY_TIMEOUT_S = 0.5
+
+OPENING, CLOSING, OPEN, CLOSED, STOPPED = 0x01, 0x02, 0x20, 0x40, 0x00
+NAMES = {OPENING: "opening", CLOSING: "closing", OPEN: "open", CLOSED: "closed", STOPPED: "stopped"}
+
+
+class HostTransport:
+    """The host binary on stdin/stdout pipes."""
+
+    def __init__(self, path):
+        self.process = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def send(self, line):
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+
+    def readline(self):
+        line = self.process.stdout.readline()
+        if not line:
+            raise EOFError("host binary exited")
+        return line
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait(timeout=5)
+
+
+class SerialTransport:
+    """The console of the board."""
+
+    def __init__(self, port):
+        import serial  # only needed with --serial
+
+        self.port = serial.Serial(port, 115200, timeout=REPLY_TIMEOUT_S)
+
+    def send(self, line):
+        self.port.reset_input_buffer()  # drop late replies and old log output
+        self.port.write((line + "\n").encode())
+
+    def readline(self):
+        return self.port.readline().decode(errors="replace")  # "" on timeout
+
+    def close(self):
+        self.port.close()
+
+
+def exchange(link, line, prefix):
+    """Sends a line, returns the rest of the first reply line with `prefix`, None on timeout."""
+    link.send(line)
+    deadline = time.monotonic() + REPLY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        reply = link.readline()
+        if not reply:
+            break
+        if reply.startswith(prefix):
+            return reply[len(prefix):].strip()
+    return None
+
+
+def crc16(data):
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc.to_bytes(2, "little")
+
+
+def words(*values):
+    return b"".join(value.to_bytes(2, "big") for value in values)
+
+
+class Drive:
+    """Door and light. Position in half percent: 0 = closed, 200 = open."""
+
+    def __init__(self, travel):
+        self.speed = 200 / travel
+        self.exact = 0.0
+        self.state = CLOSED
+        self.light = False
+        self.last_direction = CLOSING
+        self.updated = time.monotonic()
+
+    @property
+    def position(self):
+        return round(self.exact)
+
+    @property
+    def moving(self):
+        return self.state in (OPENING, CLOSING)
+
+    @property
+    def target(self):
+        return {OPENING: 200, CLOSING: 0}.get(self.state, self.position)
+
+    def advance(self):
+        now = time.monotonic()
+        step = self.speed * (now - self.updated)
+        self.updated = now
+        if self.state == OPENING:
+            self.exact = min(200.0, self.exact + step)
+            if self.exact == 200:
+                self.state = OPEN
+        elif self.state == CLOSING:
+            self.exact = max(0.0, self.exact - step)
+            if self.exact == 0:
+                self.state = CLOSED
+
+    def open(self):
+        if self.position < 200:
+            self.state = self.last_direction = OPENING
+
+    def close(self):
+        if self.position > 0:
+            self.state = self.last_direction = CLOSING
+
+    def stop(self):
+        if self.moving:
+            self.state = STOPPED
+
+    def impulse(self):
+        if self.moving:
+            self.stop()
+        elif self.position == 0 or (self.position < 200 and self.last_direction == CLOSING):
+            self.open()
+        else:
+            self.close()
+
+    def press(self, reg2, reg3):
+        """Acts on the start values of a key press; end values are ignored."""
+        if reg2 == 0x0210:
+            self.open()
+        elif reg2 == 0x0220:
+            self.close()
+        elif reg2 == 0x0240:
+            self.impulse()
+        elif (reg2, reg3) == (0x0100, 0x0200):
+            self.light = not self.light
+
+
+class Master:
+    """The bus side of the drive: one frame per tick."""
+
+    def __init__(self, link, drive):
+        self.link = link
+        self.drive = drive
+        self.counter = 0
+        self.frames = 0
+        self.quiet_until = 0.0
+        self.answering = True
+        self.shown = None
+        self.request(SLAVE, 0x17, words(READ_ADDR, 5, COMMAND_ADDR, 3) + b"\x06" + words(0, 0, 0))  # bus scan
+
+    def request(self, address, function, payload):
+        """Sends a frame, returns the reply without CRC, None if there is none or it is broken."""
+        frame = bytes([address, function]) + payload
+        text = exchange(self.link, "hcp " + (frame + crc16(frame)).hex(), "HCP> ")
+        if address == BROADCAST:
+            return None
+        try:
+            reply = bytes.fromhex(text or "")
+        except ValueError:
+            reply = b""
+        ok = len(reply) > 4 and reply[:2] == frame[:2] and crc16(reply[:-2]) == reply[-2:]
+        if ok != self.answering:
+            self.answering = ok
+            print("device answers again" if ok else f"no valid reply: {text!r}", flush=True)
+        return reply[:-2] if ok else None
+
+    def send_status(self):
+        drive = self.drive
+        registers = (0, drive.target << 8 | drive.position, drive.state << 8, 0, 0, 0, 0x10 * drive.light, 0, 0)
+        self.request(BROADCAST, 0x10, words(STATUS_ADDR, 9) + b"\x12" + words(*registers))
+
+    def poll_command(self):
+        self.counter = (self.counter + 1) & 0xFF
+        reply = self.request(SLAVE, 0x17, words(READ_ADDR, 8, COMMAND_ADDR, 2) + b"\x04" + words(self.counter << 8, 0))
+        if reply and len(reply) == 3 + 16:
+            self.drive.press(int.from_bytes(reply[7:9], "big"), int.from_bytes(reply[9:11], "big"))
+
+    def tick(self):
+        self.drive.advance()
+        if time.monotonic() >= self.quiet_until:
+            self.frames += 1
+            if self.frames % 2:
+                self.send_status()
+            else:
+                self.poll_command()
+        state = (NAMES[self.drive.state], self.drive.light)
+        if state != self.shown:
+            self.shown = state
+            print(f"drive: {state[0]} at {self.drive.position / 2:.0f} %, light {'on' if state[1] else 'off'}",
+                  flush=True)
+        time.sleep(TICK_S)
+
+    def command(self, text):
+        """An interactive command: the wall button, the remote or a silent bus."""
+        match text.split():
+            case ["remote", "open"]:
+                self.drive.open()
+            case ["remote", "close"]:
+                self.drive.close()
+            case ["remote", "stop"]:
+                self.drive.stop()
+            case ["light"]:
+                self.drive.light = not self.drive.light
+            case ["quiet", seconds] if seconds.replace(".", "", 1).isdigit():
+                self.quiet_until = time.monotonic() + float(seconds)
+            case []:
+                pass
+            case _:
+                print("commands: remote open|close|stop, light, quiet <seconds>, q")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--host", help="path of the host binary")
+    target.add_argument("--serial", help="serial port of the board")
+    parser.add_argument("--travel", type=float, default=15, help="seconds from closed to open (default 15)")
+    args = parser.parse_args()
+
+    link = HostTransport(args.host) if args.host else SerialTransport(args.serial)
+    lines = queue.Queue()
+
+    def read_stdin():
+        for line in sys.stdin:
+            lines.put(line.strip())
+        lines.put("q")
+
+    threading.Thread(target=read_stdin, daemon=True).start()
+    master = Master(link, Drive(args.travel))
+    try:
+        while True:
+            while not lines.empty():
+                line = lines.get()
+                if line == "q":
+                    return
+                master.command(line)
+            master.tick()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        link.close()
+
+
+if __name__ == "__main__":
+    main()

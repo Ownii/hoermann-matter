@@ -13,6 +13,7 @@
 #include <setup_payload/OnboardingCodesUtil.h>
 
 #include "hcp_transport.h"
+#include "matter_door.h"
 
 static_assert(CHIP_DEVICE_CONFIG_USE_TEST_SETUP_PIN_CODE != 20202021,
               "public default passcode: run tools/gen_secrets.sh");
@@ -57,7 +58,7 @@ extern "C" void app_main()
     hcp_transport_start(); // before Matter: the drive expects replies early
 
     node::config_t node_config;
-    node_t *node = node::create(&node_config, nullptr, nullptr);
+    node_t *node = node::create(&node_config, matter_door_on_attribute, nullptr);
 
     // Endpoint 1
     endpoint::window_covering::config_t cover_config;
@@ -76,9 +77,10 @@ extern "C" void app_main()
 
     // Endpoint 2
     endpoint::on_off_light::config_t light_config;
-    endpoint::on_off_light::create(node, &light_config, ENDPOINT_FLAG_NONE, nullptr);
+    endpoint_t *light = endpoint::on_off_light::create(node, &light_config, ENDPOINT_FLAG_NONE, nullptr);
 
     ESP_ERROR_CHECK(esp_matter::start(nullptr));
+    matter_door_init(endpoint::get_id(cover), endpoint::get_id(light));
 
     // No line editing. Matter only turns it off when no terminal answers at boot; with it on, every
     // prompt asks for the cursor position and swallows input if nothing answers, as in

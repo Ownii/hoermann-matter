@@ -1,0 +1,110 @@
+#include "matter_door.h"
+
+#include <app-common/zap-generated/attributes/Accessors.h>
+#include <app-common/zap-generated/callback.h>
+#include <app/clusters/window-covering-server/window-covering-server.h>
+#include <esp_err.h>
+#include <platform/CHIPDeviceLayer.h>
+
+#include "core/door_mapping.h"
+#include "hcp_transport.h"
+
+using namespace esp_matter;
+using namespace chip::app::Clusters;
+namespace Cover = WindowCovering::Attributes;
+
+static constexpr chip::System::Clock::Milliseconds32 kReportInterval(100);
+
+// Everything here runs with the CHIP stack locked, which guards these. with_hcp() is only taken
+// inside that lock, never the other way round.
+static uint16_t cover_id = chip::kInvalidEndpointId;
+static uint16_t light_id = chip::kInvalidEndpointId;
+static door::Reported reported;
+
+// The SDK calls these for commands only, not for attribute changes.
+class DoorDelegate : public WindowCovering::Delegate {
+    CHIP_ERROR HandleMovement(WindowCovering::WindowCoveringType) override
+    {
+        chip::app::DataModel::Nullable<uint16_t> target; // set by the SDK just before
+        Cover::TargetPositionLiftPercent100ths::Get(cover_id, target);
+        VerifyOrReturnError(!target.IsNull(), CHIP_ERROR_INCORRECT_STATE);
+        with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
+            door::noteControllerTarget(reported, target.Value(), now_ms);
+            engine.setPosition(door::percentOpen(target.Value()), now_ms);
+        });
+        return CHIP_NO_ERROR;
+    }
+
+    CHIP_ERROR HandleStopMotion() override
+    {
+        with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
+            engine.stop(now_ms);
+            // The SDK sets the target to the current position after this.
+            door::noteControllerTarget(reported, reported.current, now_ms);
+        });
+        return CHIP_NO_ERROR;
+    }
+};
+
+// Replaces the SDK's weak default, which would derive OperationalStatus from target and position.
+// Only the drive knows whether the door moves.
+void MatterWindowCoveringClusterServerAttributeChangedCallback(const chip::app::ConcreteAttributePath &path)
+{
+    if (path.mAttributeId == Cover::Mode::Id) {
+        WindowCovering::PostAttributeChange(path.mEndpointId, path.mAttributeId);
+    }
+}
+
+esp_err_t matter_door_on_attribute(attribute::callback_type_t type, uint16_t endpoint_id, uint32_t cluster_id,
+                                   uint32_t attribute_id, esp_matter_attr_val_t *val, void *)
+{
+    if (type == attribute::PRE_UPDATE && endpoint_id == light_id && cluster_id == OnOff::Id &&
+        attribute_id == OnOff::Attributes::OnOff::Id) {
+        with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
+            door::noteControllerLight(reported, val->val.b, now_ms);
+            engine.setLight(val->val.b, now_ms);
+        });
+    }
+    return ESP_OK;
+}
+
+// attribute::report() is attribute::update() without the attribute callback, so a reported lamp
+// state cannot come back as a command.
+static void report(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id, esp_matter_attr_val_t val)
+{
+    attribute::report(endpoint_id, cluster_id, attribute_id, &val); // logs errors itself
+}
+
+static void report_changes(chip::System::Layer *layer, void *)
+{
+    const door::Updates updates = with_hcp(
+        [](hcp::Engine &engine, uint32_t now_ms) { return door::diff(engine.status(), reported, now_ms); });
+    if (updates.current) {
+        report(cover_id, WindowCovering::Id, Cover::CurrentPositionLiftPercent100ths::Id,
+               esp_matter_nullable_uint16(*updates.current));
+    }
+    if (updates.target) {
+        report(cover_id, WindowCovering::Id, Cover::TargetPositionLiftPercent100ths::Id,
+               esp_matter_nullable_uint16(*updates.target));
+    }
+    if (updates.opStatus) {
+        report(cover_id, WindowCovering::Id, Cover::OperationalStatus::Id, esp_matter_bitmap8(*updates.opStatus));
+    }
+    if (updates.light) {
+        report(light_id, OnOff::Id, OnOff::Attributes::OnOff::Id, esp_matter_bool(*updates.light));
+    }
+    SuccessOrDie(layer->StartTimer(kReportInterval, report_changes, nullptr));
+}
+
+void matter_door_init(uint16_t cover_endpoint, uint16_t light_endpoint)
+{
+    static DoorDelegate delegate;
+    lock::ScopedChipStackLock lock(portMAX_DELAY);
+    cover_id = cover_endpoint;
+    light_id = light_endpoint;
+    // A moving door would write every position to flash.
+    ESP_ERROR_CHECK(attribute::set_deferred_persistence(
+        attribute::get(cover_id, WindowCovering::Id, Cover::CurrentPositionLiftPercent100ths::Id)));
+    WindowCovering::SetDefaultDelegate(cover_id, &delegate);
+    report_changes(&chip::DeviceLayer::SystemLayer(), nullptr);
+}

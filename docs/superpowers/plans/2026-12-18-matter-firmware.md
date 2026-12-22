@@ -85,13 +85,13 @@ Port rules (deviations from the original, all deliberate):
   - `uint16_t toMatter100ths(float hoermannPos);` rounded, clamped 0..10000.
   - `enum class Action { None, Open, Close, Stop, GoTo }; struct Decision { Action action; int percentOpen; };`
   - `Decision onTargetChanged(uint16_t target100ths);` 0 → Open, 10000 → Close, else GoTo with `percentOpen = 100 - round(target/100)`.
-  - `uint8_t operationalStatus(hcp::DoorState s);` Opening/MoveVenting/MoveHalf going up → `0x05`, Closing → `0x0A`, else `0`.
+  - `uint8_t operationalStatus(const hcp::Status& s);` Opening → `0x05`, Closing → `0x0A`; MoveVenting/MoveHalf → `0x05` if `targetPosition > currentPosition` else `0x0A`; else `0`.
   - `struct Reported { int32_t current100ths = -1; int32_t target100ths = -1; int16_t opStatus = -1; int8_t light = -1; };`
   - `struct Updates { std::optional<uint16_t> current, target; std::optional<uint8_t> opStatus; std::optional<bool> light; bool any() const; };`
   - `Updates diff(const hcp::Status& s, Reported& last);` returns only fields whose value differs from `last`, and updates `last`.
 - Produces (namespace `ota`): `enum class Verdict { Wait, MarkValid, Rollback }; Verdict evaluate(bool wifiUp, bool matterUp, bool busUp, uint32_t elapsedMs, uint32_t limitMs = 300000);`
 
-- [ ] **Step 1: Failing tests:** `to_matter_100ths` (1.0→0, 0.0→10000, 0.5→5000); `target_decisions` (0→Open, 10000→Close, 2500→GoTo 75); `op_status` (Opening→0x05, Closing→0x0A, Open→0); `reporter_emits_only_changes` (first diff emits all four; same status again → `!any()`; only light flipped → only `light` set); `health_gate` (all up at 10 s → MarkValid; bus down at 299 s → Wait; bus down at 300 s → Rollback).
+- [ ] **Step 1: Failing tests:** `to_matter_100ths` (1.0→0, 0.0→10000, 0.5→5000); `target_decisions` (0→Open, 10000→Close, 2500→GoTo 75); `op_status` (Opening→0x05, Closing→0x0A, Open→0, MoveHalf with target 0.5 from current 1.0→0x0A); `reporter_emits_only_changes` (first diff emits all four; same status again → `!any()`; only light flipped → only `light` set); `health_gate` (all up at 10 s → MarkValid; bus down at 299 s → Wait; bus down at 300 s → Rollback).
 - [ ] **Step 2:** `make test` → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** `make test` → PASS.

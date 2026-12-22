@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace hcp {
@@ -59,5 +61,9 @@ private:
     float gotoPosition_ = 0;  // intermediate target, 0 = none
     bool gotoUp_ = false;
 };
+
+// The line protocol of tools/hoermann_sim.py: takes a frame as hex, returns the answer line without
+// line end: "HCP> <hex>", "HCP> -" for no reply or "ERR ..." if the input is not hex.
+std::string handleHexFrame(Engine& engine, std::string_view hex, uint32_t nowMs);
 
 }  // namespace hcp

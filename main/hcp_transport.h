@@ -4,12 +4,23 @@
 #include <cstdint>
 #include <mutex>
 
+#include <esp_timer.h>
+
 #include "core/hoermann.h"
 
-// Hold hcp_mutex() for every engine call, but only briefly: replies to the drive wait for it.
-// Call now_ms() after locking. An older time makes the engine drop pending commands as expired.
-hcp::Engine &hcp_engine();
-std::mutex &hcp_mutex();
-uint32_t now_ms();
-
 void hcp_transport_start();
+
+namespace hcp_detail {
+extern hcp::Engine engine;
+extern std::mutex mutex; // a FreeRTOS mutex underneath, so it inherits priority
+} // namespace hcp_detail
+
+// Returns f(engine, nowMs), called with the engine locked. Keep f short: replies to the drive wait.
+// The time is read after locking. An older one would make the engine drop pending commands as expired.
+template <class F>
+auto with_hcp(F f)
+{
+    std::lock_guard lock(hcp_detail::mutex);
+    const uint32_t now_ms = esp_timer_get_time() / 1000;
+    return f(hcp_detail::engine, now_ms);
+}

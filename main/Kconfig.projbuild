@@ -2,7 +2,6 @@ menu "Hoermann Matter"
 
     config HCP_TRANSPORT_CONSOLE
         bool "Bus traffic over the USB console instead of RS485"
-        default n
         help
             For tests without a drive: adds the console command "hcp <hex>", which
             tools/hoermann_sim.py --serial uses. The RS485 UART is not used.

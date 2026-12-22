@@ -6,7 +6,6 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <vector>
 
 #include "core/hoermann.h"
 
@@ -15,14 +14,6 @@ namespace {
 uint32_t nowMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
-std::vector<uint8_t> fromHex(const std::string& hex) {
-    std::vector<uint8_t> out;
-    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
-        out.push_back(std::strtoul(hex.substr(i, 2).c_str(), nullptr, 16));
-    }
-    return out;  // garbage fails the CRC check
 }
 
 const char* name(hcp::DoorState state) {  // order of hcp::DoorState
@@ -49,11 +40,7 @@ int main() {
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.rfind("hcp ", 0) == 0) {
-            const std::vector<uint8_t> frame = fromHex(line.substr(4));
-            const std::vector<uint8_t> reply = engine.handleFrame(frame.data(), frame.size(), nowMs());
-            std::printf("HCP> ");
-            for (uint8_t byte : reply) std::printf("%02x", byte);
-            std::puts(reply.empty() ? "-" : "");
+            std::puts(hcp::handleHexFrame(engine, line.substr(4), nowMs()).c_str());
         } else if (line.rfind("cmd ", 0) == 0 && command(engine, line.substr(4))) {
             std::puts("OK");
         } else if (line == "state") {

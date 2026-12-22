@@ -1,19 +1,16 @@
 #include "hcp_transport.h"
 
-#include <vector>
-
 #include <esp_err.h>
-#include <esp_timer.h>
 #include <sdkconfig.h>
 
 #if CONFIG_HCP_TRANSPORT_CONSOLE
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <string>
 
 #include <esp_console.h>
 #else
+#include <vector>
+
 #include <driver/gpio.h>
 #include <driver/uart.h>
 #include <freertos/FreeRTOS.h>
@@ -21,57 +18,20 @@
 #include <freertos/task.h>
 #endif
 
-static hcp::Engine s_engine;
-static std::mutex s_mutex; // a FreeRTOS mutex underneath, so it inherits priority
-
-hcp::Engine &hcp_engine()
-{
-    return s_engine;
-}
-
-std::mutex &hcp_mutex()
-{
-    return s_mutex;
-}
-
-uint32_t now_ms()
-{
-    return esp_timer_get_time() / 1000;
-}
-
-static std::vector<uint8_t> handle_frame(const uint8_t *frame, size_t len)
-{
-    std::lock_guard lock(s_mutex);
-    return s_engine.handleFrame(frame, len, now_ms());
-}
+hcp::Engine hcp_detail::engine;
+std::mutex hcp_detail::mutex;
 
 #if CONFIG_HCP_TRANSPORT_CONSOLE
 
-// hcp <hex>: the line protocol of test/host/hcp_host.cpp, for tools/hoermann_sim.py --serial
+// hcp <hex>, for tools/hoermann_sim.py --serial
 static int hcp_command(int argc, char **argv)
 {
     const char *hex = argc == 2 ? argv[1] : "";
-    const size_t digits = strlen(hex);
-    if (digits == 0 || digits % 2 || strspn(hex, "0123456789abcdefABCDEF") != digits) {
-        printf("\nERR usage: hcp <hex>\n");
-        return 0;
-    }
-
-    std::vector<uint8_t> frame;
-    for (size_t i = 0; i < digits; i += 2) {
-        const char byte[] = {hex[i], hex[i + 1], '\0'};
-        frame.push_back(strtoul(byte, nullptr, 16));
-    }
-
-    std::string reply;
-    for (uint8_t value : handle_frame(frame.data(), frame.size())) {
-        char byte[3];
-        snprintf(byte, sizeof(byte), "%02x", value);
-        reply += byte;
-    }
-    // Matter prints a log line in several parts. The leading \n keeps the reply at the start of a
+    const std::string answer =
+        with_hcp([&](hcp::Engine &engine, uint32_t now_ms) { return hcp::handleHexFrame(engine, hex, now_ms); });
+    // Matter prints a log line in several parts. The leading \n keeps the answer at the start of a
     // line when another task is in the middle of one.
-    printf("\nHCP> %s\n", reply.empty() ? "-" : reply.c_str());
+    printf("\n%s\n", answer.c_str());
     return 0;
 }
 
@@ -127,7 +87,8 @@ static void uart_task(void *)
             continue;
         }
         // If the transceiver echoes our reply, it ends up here as well. The engine ignores it.
-        const std::vector<uint8_t> reply = handle_frame(frame, len);
+        const std::vector<uint8_t> reply =
+            with_hcp([&](hcp::Engine &engine, uint32_t now_ms) { return engine.handleFrame(frame, len, now_ms); });
         if (!reply.empty()) {
             uart_write_bytes(kUart, reply.data(), reply.size()); // fits the FIFO, returns at once
         }

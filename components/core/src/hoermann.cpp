@@ -2,6 +2,7 @@
 #include "core/hoermann.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <iterator>
 
@@ -213,6 +214,25 @@ void Engine::setPosition(int percentOpen, uint32_t nowMs) {
 
 void Engine::setLight(bool on, uint32_t nowMs) {
     if (on != status_.lightOn) light_ = {&kLampKey, nowMs};
+}
+
+std::string handleHexFrame(Engine& engine, std::string_view hex, uint32_t nowMs) {
+    bool ok = !hex.empty() && hex.size() % 2 == 0;
+    std::vector<uint8_t> frame(hex.size() / 2);
+    for (size_t i = 0; ok && i < frame.size(); ++i) {
+        const char* digits = hex.data() + 2 * i;
+        ok = std::from_chars(digits, digits + 2, frame[i], 16).ptr == digits + 2;
+    }
+    if (!ok) return "ERR usage: hcp <hex>";
+
+    const std::vector<uint8_t> reply = engine.handleFrame(frame.data(), frame.size(), nowMs);
+    if (reply.empty()) return "HCP> -";
+    std::string line = "HCP> ";
+    for (uint8_t byte : reply) {
+        line += "0123456789abcdef"[byte >> 4];
+        line += "0123456789abcdef"[byte & 0x0F];
+    }
+    return line;
 }
 
 }  // namespace hcp

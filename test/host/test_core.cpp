@@ -1,4 +1,6 @@
+#include <cctype>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 #include "core/door_mapping.h"
@@ -132,6 +134,42 @@ static void echoed_reply_ignored() {
         CHECK(send(e, reply, 2).empty());
         CHECK(e.status().lastFrameMs == 1);
     }
+}
+
+static std::string hex(const Bytes& bytes) {
+    std::string out;
+    for (uint8_t b : bytes) {
+        char digits[3];
+        std::snprintf(digits, sizeof digits, "%02x", b);
+        out += digits;
+    }
+    return out;
+}
+
+static void hex_frame_answers() {
+    hcp::Engine e;
+    const std::string request = hex(readWrite(2, 2, {0x0500, 0x0000}));
+    const std::string answer = "HCP> " + hex(frame({0x02, 0x17, 0x04, 0x05, 0x04, 0x00, 0x00}));
+    CHECK(hcp::handleHexFrame(e, request, 7) == answer);
+    CHECK(e.status().lastFrameMs == 7);
+
+    std::string upper = request;
+    for (char& c : upper) c = std::toupper(static_cast<unsigned char>(c));
+    CHECK(upper != request);
+    CHECK(hcp::handleHexFrame(e, upper, 8) == answer);
+
+    CHECK(hcp::handleHexFrame(e, hex(statusFrame(0, 0xC864, 0x0100)), 9) == "HCP> -");
+    CHECK(e.status().state == DoorState::Opening);
+}
+
+static void hex_frame_errors() {
+    hcp::Engine e;
+    const std::string valid = hex(readWrite(2, 2, {0, 0}));
+    for (const std::string& input : {std::string(), valid.substr(1), std::string("zz"), std::string("0x"),
+                                     std::string("+1"), valid + "0g", valid + " 0"}) {
+        CHECK(hcp::handleHexFrame(e, input, 1) == "ERR usage: hcp <hex>");
+    }
+    CHECK(e.status().lastFrameMs == 0);
 }
 
 static void open_press_sequence() {
@@ -391,6 +429,8 @@ int main() {
     broadcast_updates_status_no_reply();
     addressed_fc10_echo();
     echoed_reply_ignored();
+    hex_frame_answers();
+    hex_frame_errors();
     open_press_sequence();
     light_toggle_values();
     command_expires_after_2s();

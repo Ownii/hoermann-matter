@@ -317,12 +317,46 @@ static void op_status() {
 static void reporter_emits_only_changes() {
     hcp::Status s;
     door::Reported last;
-    door::Updates u = door::diff(s, last);
+    CHECK(!door::diff(s, last, 0).any());  // state unknown
+    s.valid = true;
+    door::Updates u = door::diff(s, last, 0);
     CHECK(u.current == 10000 && u.target == 10000 && u.opStatus == 0 && u.light == false);
-    CHECK(!door::diff(s, last).any());
+    CHECK(!door::diff(s, last, 0).any());
     s.lightOn = true;
-    u = door::diff(s, last);
+    u = door::diff(s, last, 0);
     CHECK(u.light == true && !u.current && !u.target && !u.opStatus);
+}
+
+static void stale_controller_target_corrected_after_hold() {
+    hcp::Status s;
+    s.valid = true;
+    s.state = DoorState::Stopped;
+    s.currentPosition = 0.5f;
+    door::Reported last;
+    door::diff(s, last, 0);
+    door::noteControllerTarget(last, 0, 0);
+    CHECK(!door::diff(s, last, 1000).target);
+    CHECK(door::diff(s, last, 3500).target == 5000);
+}
+
+static void moving_door_reports_engine_target() {
+    hcp::Status s;
+    s.valid = true;
+    s.state = DoorState::Opening;
+    s.currentPosition = 0.5f;
+    s.targetPosition = 1.0f;
+    door::Reported last;
+    CHECK(door::diff(s, last, 0).target == 0);
+}
+
+static void target_hold_survives_clock_wrap() {
+    hcp::Status s;
+    s.valid = true;
+    door::Reported last;
+    CHECK(door::diff(s, last, 0x90000000u).target == 10000);  // no hold set, late clock
+    door::noteControllerTarget(last, 0, 0xFFFFFF00u);
+    CHECK(!door::diff(s, last, 100).target);
+    CHECK(door::diff(s, last, 3000).target == 10000);
 }
 
 static void health_gate() {
@@ -362,6 +396,9 @@ int main() {
     target_decisions();
     op_status();
     reporter_emits_only_changes();
+    stale_controller_target_corrected_after_hold();
+    moving_door_reports_engine_target();
+    target_hold_survives_clock_wrap();
     health_gate();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);

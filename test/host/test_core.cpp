@@ -1,6 +1,8 @@
 #include <cstdio>
 #include <vector>
 
+#include "core/door_mapping.h"
+#include "core/health_gate.h"
 #include "core/hoermann.h"
 
 using hcp::DoorState;
@@ -279,6 +281,56 @@ static void stop_cancels_unsent_command() {
     CHECK(poll(e, 20) == (Regs{0, 0}));
 }
 
+static void to_matter_100ths() {
+    CHECK(door::toMatter100ths(1.0f) == 0);
+    CHECK(door::toMatter100ths(0.0f) == 10000);
+    CHECK(door::toMatter100ths(0.5f) == 5000);
+    CHECK(door::toMatter100ths(1.2f) == 0);
+    CHECK(door::toMatter100ths(-0.2f) == 10000);
+}
+
+static void target_decisions() {
+    CHECK(door::onTargetChanged(0).action == door::Action::Open);
+    CHECK(door::onTargetChanged(10000).action == door::Action::Close);
+    door::Decision d = door::onTargetChanged(2500);
+    CHECK(d.action == door::Action::GoTo && d.percentOpen == 75);
+}
+
+static void op_status() {
+    hcp::Status s;
+    s.state = DoorState::Opening;
+    CHECK(door::operationalStatus(s) == 0x05);
+    s.state = DoorState::Closing;
+    CHECK(door::operationalStatus(s) == 0x0A);
+    s.state = DoorState::Open;
+    CHECK(door::operationalStatus(s) == 0);
+    s.state = DoorState::MoveHalf;
+    s.currentPosition = 1.0f;
+    s.targetPosition = 0.5f;
+    CHECK(door::operationalStatus(s) == 0x0A);
+    s.state = DoorState::MoveVenting;
+    s.currentPosition = 0.0f;
+    s.targetPosition = 0.1f;
+    CHECK(door::operationalStatus(s) == 0x05);
+}
+
+static void reporter_emits_only_changes() {
+    hcp::Status s;
+    door::Reported last;
+    door::Updates u = door::diff(s, last);
+    CHECK(u.current == 10000 && u.target == 10000 && u.opStatus == 0 && u.light == false);
+    CHECK(!door::diff(s, last).any());
+    s.lightOn = true;
+    u = door::diff(s, last);
+    CHECK(u.light == true && !u.current && !u.target && !u.opStatus);
+}
+
+static void health_gate() {
+    CHECK(ota::evaluate(true, true, true, 10000) == ota::Verdict::MarkValid);
+    CHECK(ota::evaluate(true, true, false, 299000) == ota::Verdict::Wait);
+    CHECK(ota::evaluate(true, true, false, 300000) == ota::Verdict::Rollback);
+}
+
 int main() {
     crc_known_vector();
     bad_crc_ignored();
@@ -306,6 +358,11 @@ int main() {
     door_goes_before_light();
     light_command_expires_after_2s();
     stop_cancels_unsent_command();
+    to_matter_100ths();
+    target_decisions();
+    op_status();
+    reporter_emits_only_changes();
+    health_gate();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

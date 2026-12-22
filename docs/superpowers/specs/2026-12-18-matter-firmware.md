@@ -20,7 +20,7 @@
 - Antrieb Serie 4 (UAP1-HCP-Emulation) - Protokoll-Logik `hoermann.cpp/.h` aus 14yannick/esphome-hcpbridge (MIT, mit Lizenzhinweis) übernommen; Arduino-Teile (UART, Zeit, Modbus) durch ESP-IDF ersetzt. Der ESPHome-/Home-Assistant-Teil entfällt.
 - Matter-Gerätetyp Window Covering (Lift, Position %) - überall unterstützt; Darstellung als Rollladen wird hingenommen.
 - Zusätzlich Antriebslicht als On/Off-Licht; keine Lüftungs-/Halböffnungs-Schalter.
-- Testen ohne Motor: Host-Unit-Tests (Protokoll, Torlogik, Signaturprüfung) plus ein Python-Antriebssimulator im Repo (Modbus-Master über pymodbus), der mit dem TyNet-Board spricht. Kein USB-RS485-Adapter, kein Nachbau als Mac-Variante.
+- Testen ohne Motor: Host-Unit-Tests (Protokoll, Torlogik, Signaturprüfung) plus ein Python-Antriebssimulator im Repo, der mit dem TyNet-Board spricht. Kein USB-RS485-Adapter, kein Nachbau als Mac-Variante.
 - OTA herstellerspezifisch: Push per HTTP-Upload, Image-Signatur gegen eingebauten Schlüssel geprüft; kein Matter-OTA (Test-VID nicht im DCL, Controller kein OTA Provider).
 
 ## Annahmen

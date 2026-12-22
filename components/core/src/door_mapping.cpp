@@ -5,7 +5,7 @@
 
 namespace door {
 
-static constexpr uint32_t targetHoldMs = 3000;
+static constexpr uint32_t holdMs = 3000;
 
 uint16_t toMatter100ths(float hoermannPos) {
     return std::clamp(std::lround((1.0f - hoermannPos) * 10000.0f), 0L, 10000L);
@@ -30,21 +30,26 @@ static void emitIfChanged(std::optional<T>& out, std::optional<T>& last, T value
 
 Updates diff(const hcp::Status& s, Reported& last, uint32_t nowMs) {
     if (!s.valid) return {};
-    // wrap-safe: true only while 0 < until - now <= targetHoldMs
-    bool held = last.holdTargetUntilMs - nowMs - 1 < targetHoldMs;
+    // wrap-safe: true only while 0 < until - now <= holdMs
+    const auto held = [nowMs](uint32_t untilMs) { return untilMs - nowMs - 1 < holdMs; };
     Updates u;
     emitIfChanged(u.current, last.current, toMatter100ths(s.currentPosition));
-    if (!held)
+    if (!held(last.holdTargetUntilMs))
         emitIfChanged(u.target, last.target,
                       toMatter100ths(hcp::isMoving(s.state) ? s.targetPosition : s.currentPosition));
     emitIfChanged(u.opStatus, last.opStatus, operationalStatus(s));
-    emitIfChanged(u.light, last.light, s.lightOn);
+    if (!held(last.holdLightUntilMs)) emitIfChanged(u.light, last.light, s.lightOn);
     return u;
 }
 
-void noteControllerTarget(Reported& last, uint16_t target100ths, uint32_t nowMs) {
+void noteControllerTarget(Reported& last, std::optional<uint16_t> target100ths, uint32_t nowMs) {
     last.target = target100ths;
-    last.holdTargetUntilMs = nowMs + targetHoldMs;
+    last.holdTargetUntilMs = nowMs + holdMs;
+}
+
+void noteControllerLight(Reported& last, bool on, uint32_t nowMs) {
+    last.light = on;
+    last.holdLightUntilMs = nowMs + holdMs;
 }
 
 }  // namespace door

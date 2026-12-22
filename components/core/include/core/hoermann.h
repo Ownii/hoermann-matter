@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,7 +21,7 @@ inline bool isMoving(DoorState s) {
 
 struct Status {
     float currentPosition = 0;  // 0 = closed, 1 = open
-    float targetPosition = 0;
+    float targetPosition = 0;  // of the drive, or of setPosition while that is active
     DoorState state = DoorState::Closed;
     bool lightOn = false;
     bool valid = false;  // door state received from a status broadcast
@@ -35,9 +36,12 @@ public:
     // Returns the reply to send, empty if none.
     std::vector<uint8_t> handleFrame(const uint8_t* frame, size_t len, uint32_t nowMs);
 
+    // Commands expire after 2 s if the drive does not fetch them.
     void open(uint32_t nowMs);
     void close(uint32_t nowMs);
     void stop(uint32_t nowMs);
+    // These two depend on the status. Until it is valid, setLight does nothing and setPosition only
+    // accepts the end positions.
     void setPosition(int percentOpen, uint32_t nowMs);
     void setLight(bool on, uint32_t nowMs);
     const Status& status() const { return status_; }
@@ -50,7 +54,9 @@ private:
 
     void setDoor(const Command* command, uint32_t nowMs);
     void fillCommandRegs(uint16_t* readRegs, uint32_t nowMs);
-    void applyStatusRegister(int index, uint16_t value, uint32_t nowMs);
+    void applyStatusRegister(int index, uint16_t value);
+    void followTarget(DoorState before, uint32_t nowMs);
+    bool expectedLight(uint32_t nowMs) const;
 
     Status status_;
     Slot door_;
@@ -60,6 +66,12 @@ private:
 
     float gotoPosition_ = 0;  // intermediate target, 0 = none
     bool gotoUp_ = false;
+
+    std::optional<uint32_t> stoppedAtMs_;  // impulse sent, door not yet reported standing
+
+    bool lightWanted_ = false;              // what the light slot is for
+    std::optional<bool> lightAfterToggle_;  // toggle sent, not yet reported by the drive
+    uint32_t toggledAtMs_ = 0;
 };
 
 // The line protocol of tools/hoermann_sim.py: takes a frame as hex, returns the answer line without

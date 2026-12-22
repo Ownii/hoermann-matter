@@ -21,7 +21,7 @@ struct Reported {
     std::optional<uint16_t> current, target;
     std::optional<uint8_t> opStatus;
     std::optional<bool> light;
-    uint32_t holdTargetUntilMs = 0;
+    uint32_t holdTargetUntilMs = 0, holdLightUntilMs = 0;
 };
 
 struct Updates {
@@ -33,11 +33,12 @@ struct Updates {
 
 // Returns only the values that differ from `last` and records them there.
 // Nothing while !s.valid. The target is the engine's target while the door moves,
-// else the current position, and is held back after noteControllerTarget().
+// else the current position. Target and light are held back after noteController...().
 Updates diff(const hcp::Status& s, Reported& last, uint32_t nowMs);
 
-// A controller wrote TargetPosition. Holds target updates for 3 s (longer than the
-// engine's 2 s command TTL), so an ignored command gets corrected afterwards.
-void noteControllerTarget(Reported& last, uint16_t target100ths, uint32_t nowMs);
+// A controller command changed TargetPosition or OnOff. Holds updates of that attribute for 3 s
+// (longer than the engine's 2 s command TTL), so an ignored command gets corrected afterwards.
+void noteControllerTarget(Reported& last, std::optional<uint16_t> target100ths, uint32_t nowMs);
+void noteControllerLight(Reported& last, bool on, uint32_t nowMs);
 
 }  // namespace door

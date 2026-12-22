@@ -67,8 +67,13 @@ static Bytes statusFrame(uint8_t addr, uint16_t position, uint16_t state, uint16
 }
 
 // position in half percent (register byte), state = high byte of register 2
-static void broadcast(hcp::Engine& e, uint8_t position, uint8_t state) {
-    send(e, statusFrame(0, position, state << 8));
+static void broadcast(hcp::Engine& e, uint8_t position, uint8_t state, uint32_t now = 0) {
+    send(e, statusFrame(0, position, state << 8), now);
+}
+
+// closed door
+static void broadcastLight(hcp::Engine& e, bool on) {
+    send(e, statusFrame(0, 0, 0x4000, on ? 0x0010 : 0));
 }
 
 static void crc_known_vector() {
@@ -183,11 +188,96 @@ static void open_press_sequence() {
 
 static void light_toggle_values() {
     hcp::Engine e;
+    broadcastLight(e, false);
+    e.setLight(false, 0);
+    CHECK(poll(e, 0) == (Regs{0, 0}));
     e.setLight(true, 0);
     CHECK(poll(e, 0) == (Regs{0x0100, 0x0200}));
     CHECK(poll(e, 150) == (Regs{0x0800, 0x0200}));
-    e.setLight(false, 200);
-    CHECK(poll(e, 200) == (Regs{0, 0}));
+}
+
+static void light_no_double_toggle() {
+    hcp::Engine twice;
+    broadcastLight(twice, false);
+    twice.setLight(true, 0);
+    twice.setLight(true, 10);
+    CHECK(poll(twice, 20) == (Regs{0x0100, 0x0200}));
+    twice.setLight(true, 30);  // sent, but not reported yet
+    CHECK(poll(twice, 150) == (Regs{0x0800, 0x0200}));
+    CHECK(poll(twice, 200) == (Regs{0, 0}));
+
+    hcp::Engine undone;
+    broadcastLight(undone, false);
+    undone.setLight(true, 0);
+    undone.setLight(false, 10);
+    CHECK(poll(undone, 20) == (Regs{0, 0}));
+}
+
+static void light_off_before_drive_reports_on() {
+    hcp::Engine e;
+    broadcastLight(e, false);
+    e.setLight(true, 0);
+    CHECK(poll(e, 0) == (Regs{0x0100, 0x0200}));
+    e.setLight(false, 50);
+    CHECK(poll(e, 150) == (Regs{0x0800, 0x0200}));
+    CHECK(poll(e, 200) == (Regs{0x0100, 0x0200}));
+    CHECK(poll(e, 350) == (Regs{0x0800, 0x0200}));
+    broadcastLight(e, true);  // the first toggle arrives late, the second is still on its way
+    e.setLight(false, 400);
+    CHECK(poll(e, 400) == (Regs{0, 0}));
+}
+
+static void light_retry_after_unconfirmed_toggle() {
+    hcp::Engine e;
+    broadcastLight(e, false);
+    e.setLight(true, 0);
+    CHECK(poll(e, 0) == (Regs{0x0100, 0x0200}));
+    CHECK(poll(e, 150) == (Regs{0x0800, 0x0200}));
+    e.setLight(true, 2100);
+    CHECK(poll(e, 2100) == (Regs{0x0100, 0x0200}));
+}
+
+// Once confirmed, the lamp may change by other means at any time.
+static void light_command_right_after_confirmation() {
+    hcp::Engine e;
+    broadcastLight(e, false);
+    e.setLight(true, 0);
+    CHECK(poll(e, 0) == (Regs{0x0100, 0x0200}));
+    CHECK(poll(e, 150) == (Regs{0x0800, 0x0200}));
+    broadcastLight(e, true);
+    broadcastLight(e, false);  // wall button
+    e.setLight(true, 300);
+    CHECK(poll(e, 300) == (Regs{0x0100, 0x0200}));
+}
+
+// The lamp only knows "toggle": somebody else was faster, so nothing is left to do.
+static void light_pending_toggle_dropped_when_already_done() {
+    hcp::Engine e;
+    broadcastLight(e, false);
+    e.setLight(true, 0);
+    broadcastLight(e, true);
+    CHECK(poll(e, 10) == (Regs{0, 0}));
+}
+
+// Nothing may be derived from the default status, e.g. when Matter restores its state at boot.
+static void unknown_status_ignores_light_and_partial_position() {
+    hcp::Engine e;
+    e.setLight(true, 0);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 10) == (Regs{0, 0}));
+    CHECK(e.status().targetPosition == 0);
+    broadcast(e, 60, 0x01);  // the door moves already
+    broadcast(e, 120, 0x01);
+    CHECK(poll(e, 20) == (Regs{0, 0}));
+
+    hcp::Engine open, close, stop;
+    open.setPosition(100, 0);
+    CHECK(poll(open, 10) == (Regs{0x0210, 0}));
+    close.setPosition(0, 0);
+    CHECK(poll(close, 10) == (Regs{0x0220, 0}));
+    stop.open(0);
+    stop.stop(5);
+    CHECK(poll(stop, 10) == (Regs{0, 0}));
 }
 
 static void command_expires_after_2s() {
@@ -219,6 +309,53 @@ static void stop_only_when_moving() {
     CHECK(poll(e, 0) == (Regs{0, 0}));
 }
 
+// "Stop" right after "open": the drive has not reported the movement yet.
+static void stop_waits_for_reported_movement() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x40);
+    e.setLight(true, 0);
+    e.open(0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    e.stop(200);
+    CHECK(poll(e, 210) == (Regs{0x0100, 0x0200}));  // must not block the lamp
+    CHECK(poll(e, 350) == (Regs{0x0800, 0x0200}));
+    broadcast(e, 1, 0x01);
+    CHECK(poll(e, 400) == (Regs{0x0240, 0}));
+}
+
+// The impulse key starts a standing door.
+static void stop_not_sent_after_door_stopped_by_itself() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x01);
+    e.stop(0);
+    broadcast(e, 60, 0x00);
+    CHECK(poll(e, 10) == (Regs{0, 0}));
+    broadcast(e, 60, 0x01);  // somebody else opens the door later
+    CHECK(poll(e, 2100) == (Regs{0, 0}));
+}
+
+// A second impulse would start the door again.
+static void stop_twice_sends_one_impulse() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x01);
+    e.stop(0);
+    CHECK(poll(e, 0) == (Regs{0x0240, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0140, 0}));
+    e.stop(200);
+    broadcast(e, 62, 0x01);  // still running down
+    CHECK(poll(e, 210) == (Regs{0, 0}));
+    broadcast(e, 63, 0x00);
+    CHECK(poll(e, 300) == (Regs{0, 0}));
+
+    broadcast(e, 64, 0x01);  // a new movement can be stopped
+    e.stop(400);
+    CHECK(poll(e, 400) == (Regs{0x0240, 0}));
+    CHECK(poll(e, 550) == (Regs{0x0140, 0}));
+    e.stop(2500);  // the drive ignored it
+    CHECK(poll(e, 2500) == (Regs{0x0240, 0}));
+}
+
 static void position_stop_on_reach() {
     hcp::Engine e;
     broadcast(e, 60, 0x01);
@@ -232,6 +369,80 @@ static void position_equal_no_command() {
     broadcast(e, 100, 0x00);
     e.setPosition(50, 0);
     CHECK(poll(e, 0) == (Regs{0, 0}));
+}
+
+// Moving through the requested position: stay there.
+static void position_equal_stops_moving_door() {
+    hcp::Engine e;
+    broadcast(e, 100, 0x01);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 0) == (Regs{0x0240, 0}));
+}
+
+static void goto_target_reported() {
+    hcp::Engine e;
+    send(e, statusFrame(0, 0xC83C, 0x0100));
+    CHECK(e.status().targetPosition == 1.0f);
+    e.setPosition(50, 0);
+    CHECK(e.status().targetPosition == 0.5f);
+    send(e, statusFrame(0, 0xC83E, 0x0100));
+    CHECK(e.status().targetPosition == 0.5f);
+    e.open(10);
+    send(e, statusFrame(0, 0xC840, 0x0100));
+    CHECK(e.status().targetPosition == 1.0f);
+}
+
+static void goto_cleared_by_foreign_stop() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x00);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    broadcast(e, 60, 0x00);  // not started yet
+    broadcast(e, 70, 0x01);
+    CHECK(e.status().targetPosition == 0.5f);
+    broadcast(e, 80, 0x00);  // wall button
+    broadcast(e, 80, 0x01);
+    CHECK(e.status().targetPosition == 0);
+    broadcast(e, 120, 0x01);
+    CHECK(poll(e, 300) == (Regs{0, 0}));
+}
+
+static void goto_kept_when_reversal_stops_first() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x02);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    broadcast(e, 58, 0x00);
+    broadcast(e, 70, 0x01);
+    broadcast(e, 100, 0x01);
+    CHECK(poll(e, 300) == (Regs{0x0240, 0}));
+}
+
+// Stopped from outside in the very broadcast that reports the target as reached.
+static void goto_reached_by_foreign_stop_sends_nothing() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x01);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    broadcast(e, 100, 0x00);
+    broadcast(e, 100, 0x01);
+    CHECK(poll(e, 300) == (Regs{0, 0}));
+}
+
+// The drive ignored the key. The target must not stop somebody else's movement much later.
+static void goto_dropped_when_door_never_starts() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x00);
+    e.setPosition(50, 0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    broadcast(e, 60, 0x00, 31000);
+    broadcast(e, 70, 0x01, 32000);
+    broadcast(e, 120, 0x01, 33000);
+    CHECK(poll(e, 33000) == (Regs{0, 0}));
 }
 
 // A later open/close supersedes the intermediate target.
@@ -303,6 +514,7 @@ static void boot_state_decoded_from_first_broadcast() {
 
 static void light_does_not_drop_door_command() {
     hcp::Engine e;
+    broadcastLight(e, false);
     e.open(0);
     e.setLight(true, 0);
     CHECK(poll(e, 0) == (Regs{0x0210, 0}));
@@ -313,6 +525,7 @@ static void light_does_not_drop_door_command() {
 
 static void door_goes_before_light() {
     hcp::Engine e;
+    broadcastLight(e, false);
     e.setLight(true, 0);
     e.open(0);
     CHECK(poll(e, 0) == (Regs{0x0210, 0}));
@@ -320,6 +533,7 @@ static void door_goes_before_light() {
 
 static void light_command_expires_after_2s() {
     hcp::Engine e;
+    broadcastLight(e, false);
     e.setLight(true, 0);
     CHECK(poll(e, 3000) == (Regs{0, 0}));
 }
@@ -393,6 +607,17 @@ static void stale_controller_target_corrected_after_hold() {
     CHECK(door::diff(s, last, 3500).target == 5000);
 }
 
+static void stale_controller_light_corrected_after_hold() {
+    hcp::Status s;
+    s.valid = true;
+    door::Reported last;
+    door::diff(s, last, 0);
+    door::noteControllerLight(last, true, 0);
+    CHECK(!door::diff(s, last, 1000).any());
+    CHECK(door::diff(s, last, 3500).light == false);
+    CHECK(!door::diff(s, last, 3600).any());
+}
+
 static void moving_door_reports_engine_target() {
     hcp::Status s;
     s.valid = true;
@@ -433,12 +658,27 @@ int main() {
     hex_frame_errors();
     open_press_sequence();
     light_toggle_values();
+    light_no_double_toggle();
+    light_off_before_drive_reports_on();
+    light_retry_after_unconfirmed_toggle();
+    light_command_right_after_confirmation();
+    light_pending_toggle_dropped_when_already_done();
+    unknown_status_ignores_light_and_partial_position();
     command_expires_after_2s();
     command_queued_behind_running_press();
     latest_pending_wins();
     stop_only_when_moving();
+    stop_waits_for_reported_movement();
+    stop_not_sent_after_door_stopped_by_itself();
+    stop_twice_sends_one_impulse();
     position_stop_on_reach();
     position_equal_no_command();
+    position_equal_stops_moving_door();
+    goto_target_reported();
+    goto_cleared_by_foreign_stop();
+    goto_kept_when_reversal_stops_first();
+    goto_reached_by_foreign_stop_sends_nothing();
+    goto_dropped_when_door_never_starts();
     position_target_dropped_by_new_command();
     position_target_dropped_on_expiry();
     position_reversal_not_stopped();
@@ -454,6 +694,7 @@ int main() {
     op_status();
     reporter_emits_only_changes();
     stale_controller_target_corrected_after_hold();
+    stale_controller_light_corrected_after_hold();
     moving_door_reports_engine_target();
     target_hold_survives_clock_wrap();
     health_gate();

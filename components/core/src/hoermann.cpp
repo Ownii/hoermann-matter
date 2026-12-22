@@ -27,6 +27,7 @@ constexpr uint16_t kReadRegCount = 8;
 constexpr uint16_t kBusScan[] = {0x0000, 0x0005, 0x0430, 0x10FF, 0xA845};
 constexpr uint32_t kKeyPressMs = 100;
 constexpr uint32_t kCommandTtlMs = 2000;
+constexpr uint32_t kDoorStartMs = 30000;  // generous: a drive may warn before it moves
 
 constexpr Command kOpenKey{0x0210, 0x0110, 0x0000};
 constexpr Command kCloseKey{0x0220, 0x0120, 0x0000};
@@ -70,9 +71,12 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
         if (!isStatus && !inBlock(start, qty, kCommandAddr, kCommandRegCount)) return {};
         if (frame[6] != 2 * qty || len != 9u + 2 * qty) return {};
         if (isStatus) {
+            const DoorState before = status_.state;
             for (uint16_t i = 0; i < qty; ++i) {
-                applyStatusRegister(start - kStatusAddr + i, word(frame + 7 + 2 * i), nowMs);
+                applyStatusRegister(start - kStatusAddr + i, word(frame + 7 + 2 * i));
             }
+            if (!isMoving(status_.state)) stoppedAtMs_.reset();
+            followTarget(before, nowMs);
         }
         status_.lastFrameMs = nowMs;
         if (address == kBroadcast) return {};
@@ -131,17 +135,13 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
     return {};
 }
 
-void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
+void Engine::applyStatusRegister(int index, uint16_t value) {
     const uint8_t high = value >> 8;
     const uint8_t low = value & 0xFF;
 
     if (index == 1) {  // position: low byte current, high byte target
         status_.targetPosition = high / 200.0f;
         status_.currentPosition = low / 200.0f;
-        const bool reached =
-            gotoUp_ ? status_.state == DoorState::Opening && status_.currentPosition >= gotoPosition_
-                    : status_.state == DoorState::Closing && status_.currentPosition <= gotoPosition_;
-        if (gotoPosition_ > 0 && reached) stop(nowMs);
     } else if (index == 2) {  // door state
         switch (high) {
             case 0x01: status_.state = DoorState::Opening; break;
@@ -157,8 +157,23 @@ void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
         }
         status_.valid = true;
     } else if (index == 6) {  // light
-        status_.lightOn = low == 0x14 || low == 0x10;
+        const bool on = low == 0x14 || low == 0x10;
+        if (on != status_.lightOn && on == lightAfterToggle_) lightAfterToggle_.reset();
+        status_.lightOn = on;
     }
+}
+
+// Stops at the intermediate target, or drops it when it no longer applies.
+void Engine::followTarget(DoorState before, uint32_t nowMs) {
+    if (gotoPosition_ == 0) return;
+    const DoorState towards = gotoUp_ ? DoorState::Opening : DoorState::Closing;
+    if (!isMoving(status_.state)) {
+        const bool stoppedByOthers = before == towards;
+        if (stoppedByOthers || nowMs - door_.sinceMs > kDoorStartMs) return setDoor(nullptr, nowMs);
+    }
+    status_.targetPosition = gotoPosition_;
+    const bool reached = gotoUp_ ? status_.currentPosition >= gotoPosition_ : status_.currentPosition <= gotoPosition_;
+    if (status_.state == towards && reached) stop(nowMs);
 }
 
 void Engine::fillCommandRegs(uint16_t* readRegs, uint32_t nowMs) {
@@ -172,10 +187,22 @@ void Engine::fillCommandRegs(uint16_t* readRegs, uint32_t nowMs) {
     }
     const auto expired = [nowMs](const Slot& slot) { return slot.cmd && nowMs - slot.sinceMs > kCommandTtlMs; };
     if (expired(door_)) setDoor(nullptr, nowMs);
-    if (expired(light_)) light_.cmd = nullptr;
+    if (expired(light_) || lightWanted_ == expectedLight(nowMs)) light_.cmd = nullptr;
 
-    Slot& next = door_.cmd ? door_ : light_;  // door first
+    // The impulse key would start a standing door, so a stop waits for a movement and for the
+    // effect of the previous stop.
+    const bool stopping = stoppedAtMs_ && nowMs - *stoppedAtMs_ <= kCommandTtlMs;
+    const bool canStop = isMoving(status_.state) && !stopping;
+    const bool doorReady = door_.cmd && (door_.cmd != &kImpulseKey || canStop);  // door first
+    Slot& next = doorReady ? door_ : light_;
     if (!next.cmd) return;
+    if (&next == &light_) {
+        lightAfterToggle_ = lightWanted_;
+        toggledAtMs_ = nowMs;
+    } else {
+        stoppedAtMs_.reset();
+        if (next.cmd == &kImpulseKey) stoppedAtMs_ = nowMs;
+    }
     readRegs[2] = next.cmd->start;
     readRegs[3] = next.cmd->reg3;
     running_ = next.cmd;
@@ -193,27 +220,32 @@ void Engine::open(uint32_t nowMs) { setDoor(&kOpenKey, nowMs); }
 
 void Engine::close(uint32_t nowMs) { setDoor(&kCloseKey, nowMs); }
 
-void Engine::stop(uint32_t nowMs) {
-    // The impulse key would start a standing door, so only send it while moving.
-    // Otherwise just drop an unsent open/close so it does not fire after the stop.
-    setDoor(isMoving(status_.state) ? &kImpulseKey : nullptr, nowMs);
-}
+// Queued even if the door stands: an open/close just sent may not have moved it yet.
+void Engine::stop(uint32_t nowMs) { setDoor(&kImpulseKey, nowMs); }
 
 void Engine::setPosition(int percentOpen, uint32_t nowMs) {
     // The first and last segments are inconsistent on Promatic4, so drive to the end stop there.
     if (percentOpen <= 5) return close(nowMs);
     if (percentOpen >= 95) return open(nowMs);
 
-    gotoPosition_ = 0;
+    if (!status_.valid) return setDoor(nullptr, nowMs);  // direction unknown
     const int current = static_cast<int>(std::lround(status_.currentPosition * 100));
-    if (percentOpen == current) return;
+    if (percentOpen == current) return stop(nowMs);
     gotoUp_ = percentOpen > current;
     setDoor(gotoUp_ ? &kOpenKey : &kCloseKey, nowMs);
-    gotoPosition_ = percentOpen / 100.0f;
+    status_.targetPosition = gotoPosition_ = percentOpen / 100.0f;
 }
 
 void Engine::setLight(bool on, uint32_t nowMs) {
-    if (on != status_.lightOn) light_ = {&kLampKey, nowMs};
+    if (!status_.valid) return;
+    light_ = {&kLampKey, nowMs};  // dropped before sending if the lamp is already as wanted
+    lightWanted_ = on;
+}
+
+// The lamp key only toggles, so toggles under way count.
+bool Engine::expectedLight(uint32_t nowMs) const {
+    const bool underWay = lightAfterToggle_ && nowMs - toggledAtMs_ <= kCommandTtlMs;
+    return underWay ? *lightAfterToggle_ : status_.lightOn;
 }
 
 std::string handleHexFrame(Engine& engine, std::string_view hex, uint32_t nowMs) {

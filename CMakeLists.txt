@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(hoermann-matter)
+
+# Required by the Matter SDK headers.
+idf_build_set_property(CXX_COMPILE_OPTIONS "-std=gnu++17" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-Wno-format-nonliteral;-Wno-format-security" APPEND)

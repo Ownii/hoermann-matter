@@ -11,4 +11,22 @@ host:
 e2e: host
 	python3 tools/test_sim_e2e.py build-host/hcp_host
 
-.PHONY: test host e2e
+# Firmware, needs the activated ESP-IDF environment (README).
+SECRETS = secrets/ota_signing_key.pem secrets/chip_project_config.h
+
+fw: build/sdkconfig $(SECRETS)
+	idf.py -B build -D SDKCONFIG=$(CURDIR)/build/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults" build
+
+fw-sim: build-sim/sdkconfig $(SECRETS)
+	idf.py -B build-sim -D SDKCONFIG=$(CURDIR)/build-sim/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.sim" build
+
+# IDF ignores changed defaults once an sdkconfig exists, so drop it and let idf.py regenerate it.
+build/sdkconfig: sdkconfig.defaults
+build-sim/sdkconfig: sdkconfig.defaults sdkconfig.defaults.sim
+build/sdkconfig build-sim/sdkconfig:
+	rm -f $@
+
+secrets/%:
+	@echo "$@ is missing: run tools/gen_secrets.sh first (or restore your backup)." >&2; exit 1
+
+.PHONY: test host e2e fw fw-sim

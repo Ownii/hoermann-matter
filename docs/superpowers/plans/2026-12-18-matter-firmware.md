@@ -139,7 +139,7 @@ Decisions:
 - Modify: `main/app_main.cpp`, `main/CMakeLists.txt`, `README.md` (sim usage: `uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem…`)
 
 **Interfaces:**
-- Produces: `hcp::Engine& hcp_engine(); std::mutex& hcp_mutex(); void hcp_transport_start();` and `uint32_t now_ms();` (from `esp_timer_get_time()/1000`).
+- Produces: `template <class F> auto with_hcp(F f)` (locks, samples the clock under the lock, returns `f(engine, nowMs)`) and `void hcp_transport_start();`.
 - UART variant: UART1 on GPIO17/18, 57600 8E1, `uart_set_rx_timeout` ~3 symbols, task pinned to core 1 at `configMAX_PRIORITIES - 1`; accumulate bytes from `UART_DATA` events until `timeout_flag`, then `handleFrame` under the mutex and write the reply immediately.
 - Console variant: register esp_console command `hcp <hex>` on the esp-matter console; reply printed with `printf("HCP> …\n")`.
 
@@ -150,18 +150,25 @@ Decisions:
 ### Task 6: Matter glue
 
 **Files:**
+- Modify: `components/core/src/hoermann.cpp`, `components/core/include/core/hoermann.h`, `test/host/test_core.cpp` (engine adjustments below)
 - Create: `main/matter_door.h`, `main/matter_door.cpp`
 - Modify: `main/app_main.cpp`, `main/CMakeLists.txt`
 
 **Interfaces:**
-- Consumes: `hcp_engine()`, `hcp_mutex()`, `now_ms()`, `door::*`.
+- Consumes: `with_hcp`, `door::*`.
 - Produces: `void matter_door_init(uint16_t coverEndpoint, uint16_t lightEndpoint);` and `esp_err_t matter_door_on_attribute(…)` called from the esp-matter attribute callback.
 - Commands: implement `chip::app::Clusters::WindowCovering::Delegate` (`HandleMovement` reads `TargetPositionLiftPercent100ths`, calls `door::noteControllerTarget`, then `engine.setPosition(door::percentOpen(target), now)`; `HandleStopMotion` → `stop`), set via `WindowCovering::SetDefaultDelegate`. Light: OnOff PRE_UPDATE → `setLight`. Verify these names in the installed SDK.
-- Reporting: periodic task every 100 ms takes a snapshot of `status()` under the mutex, runs `door::diff(status, reported, now)` (emits nothing until the status is valid; Matter position attributes start null), and applies updates (`CurrentPositionLiftPercent100ths` with deferred NVS persistence so a moving door doesn't wear the flash, `TargetPositionLiftPercent100ths`, `OperationalStatus`, OnOff) with `esp_matter::attribute::update` under the CHIP stack lock. While applying, a `suppressing` flag makes the delegate and the light callback ignore the resulting calls.
+- Reporting: periodic task every 100 ms takes a snapshot of `status()` and the clock via `with_hcp`, runs `door::diff(status, reported, now)` (emits nothing until the status is valid; Matter position attributes start null), and applies updates (`CurrentPositionLiftPercent100ths` with deferred NVS persistence so a moving door doesn't wear the flash, `TargetPositionLiftPercent100ths`, `OperationalStatus`, OnOff) with `esp_matter::attribute::update` under the CHIP stack lock. While applying, a `suppressing` flag makes the delegate and the light callback ignore the resulting calls.
 
-- [ ] **Step 1:** Implement.
-- [ ] **Step 2:** `make fw fw-sim` → build OK, `make test e2e` PASS.
-- [ ] **Step 3:** Commit `feat(fw): window covering and light over Matter`.
+Engine adjustments (TDD in `test_core.cpp`, needed so Matter shows the truth):
+- `goto_target_reported`: while an intermediate target is active, `status().targetPosition` is that target, not the drive's end stop.
+- `goto_cleared_by_foreign_stop`: door moving in the target's direction, then a broadcast with a non-moving state (wall button) → target cleared; a later movement past it sends no stop. A stop while moving *against* the target's direction (reversal) keeps it.
+- `light_no_double_toggle`: `setLight(true)` twice before the drive reports the lamp → exactly one toggle; `setLight(true)` then `setLight(false)` before the poll → no toggle. If the drive never confirms, a new `setLight` works again after the 2000 ms TTL.
+
+- [ ] **Step 1:** Engine adjustments with tests, commit `fix(core): report real target, no double light toggle`.
+- [ ] **Step 2:** Implement the glue.
+- [ ] **Step 3:** `make fw fw-sim` → build OK, `make test e2e` PASS.
+- [ ] **Step 4:** Commit `feat(fw): window covering and light over Matter`.
 
 ### Task 7: OTA upload, rollback, factory reset
 
@@ -170,9 +177,9 @@ Decisions:
 - Modify: `main/app_main.cpp`, `main/CMakeLists.txt`, `README.md` (OTA, rollback, factory reset, back up `secrets/`, Go-controller pairing: WLAN via `matter esp wifi connect` or ecosystem pairing first)
 
 **Interfaces:**
-- Consumes: `ota::evaluate`, `hcp_engine().status()` (bus up = `valid && now - lastFrameMs < 10000`), esp-matter event callback (WLAN IP up, server ready).
+- Consumes: `ota::evaluate`, `with_hcp` (bus up = `valid && now - lastFrameMs < 10000`), esp-matter event callback (WLAN IP up, server ready).
 - Produces: `void ota_start(); void ota_note_wifi(bool up); void ota_note_matter(bool up);`
-- HTTP handler `POST /ota`: busy flag → 409; `Content-Length` missing or > slot size → 413; stream with `esp_ota_begin/write/end`; any error or short read → `esp_ota_abort`, 400; `esp_ota_end`/`esp_ota_set_boot_partition` failure (bad signature) → 400; success → 200, reboot after 500 ms. HCP task keeps priority over the HTTP task.
+- HTTP handler `POST /ota`: busy flag → 409; door moving (`hcp::isMoving`) → 409, because flash erases stall the bus replies; `esp_ota_begin` with `OTA_WITH_SEQUENTIAL_WRITES` so each stall is one sector; `Content-Length` missing or > slot size → 413; stream with `esp_ota_begin/write/end`; any error or short read → `esp_ota_abort`, 400; `esp_ota_end`/`esp_ota_set_boot_partition` failure (bad signature) → 400; success → 200, reboot after 500 ms. HCP task keeps priority over the HTTP task.
 - Rollback: if running image state is `ESP_OTA_IMG_PENDING_VERIFY`, a 1 s timer calls `ota::evaluate` and then `esp_ota_mark_app_valid_cancel_rollback()` or `esp_ota_mark_app_invalid_rollback_and_reboot()`.
 - Factory reset: poll GPIO0 every 100 ms; held 10 s → `esp_matter::factory_reset()`.
 

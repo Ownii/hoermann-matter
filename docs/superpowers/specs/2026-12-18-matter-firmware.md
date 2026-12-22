@@ -11,6 +11,7 @@
 - Given gekoppeltes Board When das Antriebslicht per Matter geschaltet wird Then geht es an/aus; wird es am Antrieb geschaltet, zeigt Matter den neuen Zustand.
 - Given ein mit dem eigenen Schlüssel signiertes Image When es per HTTP-Upload ans Board geschickt wird Then installiert es das Update und startet neu.
 - Given ein unsigniertes oder fremd signiertes Image When es hochgeladen wird Then lehnt das Board es ab und läuft mit der bisherigen Firmware weiter.
+- Given das TyNet-Board am Mac per USB-C, Test-Build und Antriebssimulator When Tor und Licht per Matter vom Go-Controller bedient werden oder im Simulator „Handsender“ gedrückt wird Then reagiert der simulierte Antrieb wie ein echter, und Matter zeigt dessen Zustand. Alle Kriterien oben lassen sich so ohne Motor prüfen; am Motor bleibt nur die Abnahme.
 - Given ein Update, nach dem WLAN, Matter oder RS485-Bus nicht innerhalb von 5 Minuten laufen When diese Zeit abläuft Then startet das Board die vorherige Firmware (Rollback), Kopplung bleibt erhalten.
 
 ## Grundsatzentscheidungen
@@ -19,6 +20,7 @@
 - Antrieb Serie 4 (UAP1-HCP-Emulation) - Protokoll wie in HCPBridgeMqtt (Modbus RTU).
 - Matter-Gerätetyp Window Covering (Lift, Position %) - überall unterstützt; Darstellung als Rollladen wird hingenommen.
 - Zusätzlich Antriebslicht als On/Off-Licht; keine Lüftungs-/Halböffnungs-Schalter.
+- Testen ohne Motor: Host-Unit-Tests (Protokoll, Torlogik, Signaturprüfung) plus ein Python-Antriebssimulator im Repo, der mit dem TyNet-Board spricht. Kein USB-RS485-Adapter, kein Nachbau als Mac-Variante.
 - OTA herstellerspezifisch: Push per HTTP-Upload, Image-Signatur gegen eingebauten Schlüssel geprüft; kein Matter-OTA (Test-VID nicht im DCL, Controller kein OTA Provider).
 
 ## Annahmen
@@ -29,6 +31,8 @@
 - Das HCP-Protokoll wird aus den dokumentierten Registern neu geschrieben, nicht kopiert. Grund: Die Vorlage für Serie 4 steht unter PolyForm Noncommercial bzw. hat gar keine Lizenz.
 - Upload-Endpunkt nur im LAN erreichbar, ohne zusätzliches Passwort; die Signatur ist die Absicherung. Downgrade auf ältere signierte Versionen bleibt möglich.
 - Werksreset (Kopplungen und WLAN löschen): BOOT-Taste 10 s halten. Wird die letzte Kopplung per Matter entfernt, öffnet sich das Kopplungsfenster ebenfalls neu.
+- Der Test-Build schickt den Busverkehr über die USB-Konsole statt über RS485. Den echten RS485/UART-Pfad prüft erst die Abnahme am Motor.
+- Der Go-Controller koppelt nur über IP. WLAN bekommt das Board über eine Google-/Apple-Kopplung (danach Kopplungsfenster für den Controller öffnen) oder im Test-Build per Konsolenbefehl.
 - Fällt der RS485-Bus aus, bleibt der letzte Zustand stehen; Fehler nur im Log.
 
 ## Out of Scope

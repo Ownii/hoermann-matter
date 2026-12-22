@@ -1,0 +1,2 @@
+# On top of sdkconfig.defaults for `make fw-sim`: bus traffic over the USB console instead of RS485
+CONFIG_HCP_TRANSPORT_CONSOLE=y

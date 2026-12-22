@@ -23,6 +23,7 @@ tools/gen_secrets.sh
 
 ```sh
 make fw              # firmware, build/hoermann-matter.bin (signed)
+make fw-sim          # test firmware, build-sim/: bus traffic over USB instead of RS485
 make test e2e        # host tests, no ESP toolchain needed
 ```
 
@@ -42,3 +43,13 @@ The same port is a console. To join Wi-Fi without BLE commissioning:
 ```
 matter esp wifi connect <ssid> <psk>
 ```
+
+## Test without a drive
+
+Flash the `make fw-sim` build (as above, with `-B build-sim`), close the monitor and let the simulator play the drive over USB:
+
+```sh
+uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem…
+```
+
+It takes `remote open|close|stop`, `light`, `quiet <seconds>` and `q`. This firmware does not use RS485, so it does not work in the drive.

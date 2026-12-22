@@ -12,6 +12,8 @@
 #include <platform/CHIPDeviceConfig.h>
 #include <setup_payload/OnboardingCodesUtil.h>
 
+#include "hcp_transport.h"
+
 static_assert(CHIP_DEVICE_CONFIG_USE_TEST_SETUP_PIN_CODE != 20202021,
               "public default passcode: run tools/gen_secrets.sh");
 static_assert(CHIP_DEVICE_CONFIG_USE_TEST_SETUP_DISCRIMINATOR != 3840,
@@ -52,6 +54,7 @@ extern "C" void app_main()
     namespace feature = cluster::window_covering::feature;
 
     init_nvs();
+    hcp_transport_start(); // before Matter: the drive expects replies early
 
     node::config_t node_config;
     node_t *node = node::create(&node_config, nullptr, nullptr);

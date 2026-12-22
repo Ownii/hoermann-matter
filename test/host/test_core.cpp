@@ -122,6 +122,18 @@ static void addressed_fc10_echo() {
     CHECK(send(e, statusFrame(2, 0, 0)) == frame({0x02, 0x10, 0x9D, 0x31, 0x00, 0x09}));
 }
 
+// The RS485 transceiver may echo our replies back.
+static void echoed_reply_ignored() {
+    hcp::Engine e;
+    for (const Bytes& request : {readWrite(2, 5, {0, 0, 0}), readWrite(2, 8, {0x9C00, 0x009C}),
+                                 readWrite(2, 2, {0, 0}), statusFrame(2, 0, 0)}) {
+        const Bytes reply = send(e, request, 1);
+        CHECK(!reply.empty());
+        CHECK(send(e, reply, 2).empty());
+        CHECK(e.status().lastFrameMs == 1);
+    }
+}
+
 static void open_press_sequence() {
     hcp::Engine e;
     e.open(0);
@@ -378,6 +390,7 @@ int main() {
     empty_poll_reply();
     broadcast_updates_status_no_reply();
     addressed_fc10_echo();
+    echoed_reply_ignored();
     open_press_sequence();
     light_toggle_values();
     command_expires_after_2s();

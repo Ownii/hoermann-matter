@@ -18,6 +18,8 @@ SLAVE, BROADCAST = 2, 0
 COMMAND_ADDR, STATUS_ADDR, READ_ADDR = 0x9C41, 0x9D31, 0x9CB9
 TICK_S = 0.05
 REPLY_TIMEOUT_S = 0.5
+RUN_DOWN_S = 0.3  # from a stop or reversal to the standing door, at half speed
+START_DELAY_S = 0.2
 HELP = "commands: remote open|close|stop, light, quiet <seconds>, q"
 
 OPENING, CLOSING, OPEN, CLOSED, STOPPED = 0x01, 0x02, 0x20, 0x40, 0x00
@@ -96,7 +98,10 @@ def words(*values):
 
 
 class Drive:
-    """Door and light. Position in half percent: 0 = closed, 200 = open."""
+    """Door and light. Position in half percent: 0 = closed, 200 = open.
+
+    Like a real drive it still reports a movement while running down, and starts with a delay.
+    """
 
     def __init__(self, travel):
         self.speed = 200 / travel
@@ -104,6 +109,9 @@ class Drive:
         self.state = CLOSED
         self.light = False
         self.last_direction = CLOSING
+        self.pending = None  # direction to start in
+        self.start_at = 0.0
+        self.stands_at = None  # end of the run-down
         self.updated = time.monotonic()
 
     @property
@@ -120,31 +128,52 @@ class Drive:
 
     def advance(self):
         now = time.monotonic()
-        step = self.speed * (now - self.updated)
+        step = self.speed * (now - self.updated) * (0.5 if self.stands_at else 1)
         self.updated = now
         if self.state == OPENING:
             self.exact = min(200.0, self.exact + step)
             if self.exact == 200:
-                self.state = OPEN
+                self.stand(OPEN)
         elif self.state == CLOSING:
             self.exact = max(0.0, self.exact - step)
             if self.exact == 0:
-                self.state = CLOSED
+                self.stand(CLOSED)
+        elif self.pending and now >= self.start_at:
+            self.state = self.last_direction = self.pending
+            self.pending = None
+        if self.stands_at and now >= self.stands_at:
+            self.stand(STOPPED)
+
+    def stand(self, state):
+        self.state = state
+        self.stands_at = None
+        self.start_at = self.updated + START_DELAY_S
+
+    def move(self, direction, end):
+        if self.state == direction and not self.stands_at:
+            return
+        self.pending = direction if self.position != end else None
+        if self.moving:
+            self.run_down()
+        else:
+            self.start_at = time.monotonic() + START_DELAY_S
+
+    def run_down(self):
+        self.stands_at = self.stands_at or time.monotonic() + RUN_DOWN_S
 
     def open(self):
-        if self.position < 200:
-            self.state = self.last_direction = OPENING
+        self.move(OPENING, 200)
 
     def close(self):
-        if self.position > 0:
-            self.state = self.last_direction = CLOSING
+        self.move(CLOSING, 0)
 
     def stop(self):
+        self.pending = None
         if self.moving:
-            self.state = STOPPED
+            self.run_down()
 
     def impulse(self):
-        if self.moving:
+        if self.moving and not self.stands_at:
             self.stop()
         elif self.position == 0 or (self.position < 200 and self.last_direction == CLOSING):
             self.open()

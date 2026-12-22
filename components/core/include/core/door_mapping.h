@@ -38,6 +38,7 @@ Updates diff(const hcp::Status& s, Reported& last, uint32_t nowMs);
 
 // A controller command changed TargetPosition or OnOff. Holds updates of that attribute for 3 s
 // (longer than the engine's 2 s command TTL), so an ignored command gets corrected afterwards.
+// The light hold ends as soon as the drive reports the wanted value.
 void noteControllerTarget(Reported& last, std::optional<uint16_t> target100ths, uint32_t nowMs);
 void noteControllerLight(Reported& last, bool on, uint32_t nowMs);
 

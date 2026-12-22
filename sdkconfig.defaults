@@ -15,6 +15,9 @@ CONFIG_DEVICE_VENDOR_ID=0xFFF1
 CONFIG_DEVICE_PRODUCT_ID=0x8000
 CONFIG_CHIP_PROJECT_CONFIG="secrets/chip_project_config.h"
 
+# Store the door position after a movement, not during it: flash writes delay replies to the drive.
+CONFIG_ESP_MATTER_DEFERRED_ATTR_PERSISTENCE_TIME_MS=60000
+
 # Console: `matter esp wifi connect <ssid> <psk>`
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ENABLE_CHIP_SHELL=y

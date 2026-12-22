@@ -352,7 +352,8 @@ static void stop_twice_sends_one_impulse() {
     e.stop(400);
     CHECK(poll(e, 400) == (Regs{0x0240, 0}));
     CHECK(poll(e, 550) == (Regs{0x0140, 0}));
-    e.stop(2500);  // the drive ignored it
+    broadcast(e, 70, 0x01, 2450);  // the drive ignored it
+    e.stop(2500);
     CHECK(poll(e, 2500) == (Regs{0x0240, 0}));
 }
 
@@ -427,6 +428,7 @@ static void goto_reached_by_foreign_stop_sends_nothing() {
     e.setPosition(50, 0);
     CHECK(poll(e, 0) == (Regs{0x0210, 0}));
     CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    broadcast(e, 62, 0x01);
     broadcast(e, 100, 0x00);
     broadcast(e, 100, 0x01);
     CHECK(poll(e, 300) == (Regs{0, 0}));
@@ -451,7 +453,7 @@ static void position_target_dropped_by_new_command() {
     broadcast(e, 60, 0x01);
     e.setPosition(50, 0);
     e.open(10);
-    broadcast(e, 120, 0x01);
+    broadcast(e, 120, 0x01, 15);
     CHECK(poll(e, 20) == (Regs{0x0210, 0}));
     CHECK(poll(e, 150) == (Regs{0x0110, 0}));
     CHECK(poll(e, 160) == (Regs{0, 0}));
@@ -545,6 +547,311 @@ static void stop_cancels_unsent_command() {
     CHECK(poll(e, 20) == (Regs{0, 0}));
 }
 
+// Timed sequences between user, engine and drive. Each runs at several clock offsets, so that the
+// 32-bit clock wraps somewhere in the middle.
+constexpr uint8_t kOpening = 0x01, kClosing = 0x02, kIsOpen = 0x20, kIsClosed = 0x40, kStopped = 0x00;
+constexpr uint16_t kOpenKey = 0x0210, kCloseKey = 0x0220, kImpulse = 0x0240;
+
+struct Rig {
+    uint32_t t0;
+    hcp::Engine e;
+
+    void bc(float percent, uint8_t state, uint32_t ms) {
+        send(e, statusFrame(0, static_cast<uint16_t>(percent * 2), state << 8), t0 + ms);
+    }
+    void open(uint32_t ms) { e.open(t0 + ms); }
+    void close(uint32_t ms) { e.close(t0 + ms); }
+    void stop(uint32_t ms) { e.stop(t0 + ms); }
+    void go(int percent, uint32_t ms) { e.setPosition(percent, t0 + ms); }
+    // Key fetched at ms, 0 = none. Its end is fetched 110 ms later.
+    uint16_t key(uint32_t ms) {
+        const uint16_t start = poll(e, t0 + ms)[0];
+        if (start) CHECK(poll(e, t0 + ms + 110)[0] == (start & 0x00F0) + 0x0100);
+        return start;
+    }
+};
+
+template <class F>
+static void timed(F scenario) {
+    for (uint32_t t0 : {0u, 0u - 50, 0u - 150, 0u - 1000, 0u - 2050, 0u - 2300, 0u - 2700, 0u - 10010, 0u - 60050}) {
+        Rig r{t0, {}};
+        scenario(r);
+    }
+}
+
+static void next_target_while_running_down() {
+    timed([](Rig& r) {
+        r.bc(100, kIsOpen, 0);
+        r.go(50, 0);
+        CHECK(r.key(10) == kCloseKey);
+        r.bc(70, kClosing, 1000);
+        r.bc(50, kClosing, 2000);
+        CHECK(r.key(2010) == kImpulse);
+        r.go(20, 2200);
+        CHECK(r.key(2210) == kCloseKey);
+        r.bc(49, kClosing, 2330);
+        r.bc(48.5, kStopped, 2400);
+        CHECK(r.key(2450) == 0);
+        r.bc(45, kClosing, 2800);
+        CHECK(r.key(2850) == 0);
+        r.bc(20, kClosing, 4000);
+        CHECK(r.key(4050) == kImpulse);
+    });
+}
+
+static void target_right_after_stop() {
+    for (bool stoppedBeforeFetch : {false, true}) {
+        timed([=](Rig& r) {
+            r.bc(30, kOpening, 0);
+            r.stop(10);
+            CHECK(r.key(20) == kImpulse);
+            r.go(70, 200);
+            if (stoppedBeforeFetch) r.bc(31, kStopped, 250);
+            CHECK(r.key(300) == kOpenKey);
+            if (!stoppedBeforeFetch) r.bc(31, kStopped, 450);
+            r.bc(31, kStopped, 550);
+            r.bc(32, kOpening, 900);
+            CHECK(r.key(950) == 0);
+            r.bc(70, kOpening, 3000);
+            CHECK(r.key(3050) == kImpulse);
+        });
+    }
+}
+
+static void reversal_while_running_down() {
+    timed([](Rig& r) {
+        r.bc(60, kClosing, 0);
+        r.stop(10);
+        CHECK(r.key(20) == kImpulse);
+        r.go(80, 200);
+        CHECK(r.key(210) == kOpenKey);
+        r.bc(58, kClosing, 330);
+        r.bc(57, kStopped, 400);
+        r.bc(57, kStopped, 500);
+        r.bc(60, kOpening, 900);
+        r.bc(80, kOpening, 2500);
+        CHECK(r.key(2550) == kImpulse);
+    });
+}
+
+// Not only an impulse ends a movement, a key for the other direction does as well.
+static void changed_mind_twice_while_running_down() {
+    timed([](Rig& r) {
+        r.bc(13, kOpening, 0);
+        r.close(10);
+        CHECK(r.key(20) == kCloseKey);
+        r.go(38, 200);
+        CHECK(r.key(210) == kOpenKey);
+        r.bc(14, kOpening, 330);  // still the first movement
+        r.bc(15, kStopped, 500);
+        r.bc(15, kStopped, 600);
+        r.bc(16, kOpening, 900);
+        r.bc(38, kOpening, 3000);
+        CHECK(r.key(3050) == kImpulse);
+    });
+}
+
+// The door passes the new target before it stands, but the key for it is already sent.
+static void target_within_run_down() {
+    timed([](Rig& r) {
+        r.bc(30, kOpening, 0);
+        r.stop(10);
+        CHECK(r.key(20) == kImpulse);
+        r.go(31, 200);
+        CHECK(r.key(210) == kOpenKey);
+        r.bc(31.5, kOpening, 330);
+        CHECK(r.key(350) == 0);
+        r.bc(32, kStopped, 450);
+        CHECK(r.key(500) == 0);
+        r.bc(32.5, kOpening, 900);
+        CHECK(r.key(950) == kImpulse);
+    });
+}
+
+static void stop_needs_recent_movement_report() {
+    timed([](Rig& r) {
+        r.bc(95, kOpening, 0);
+        r.stop(60000);
+        CHECK(r.key(60100) == 0);
+        r.bc(96, kOpening, 60200);
+        CHECK(r.key(60250) == kImpulse);
+    });
+    timed([](Rig& r) {
+        r.bc(95, kOpening, 0);
+        r.stop(60000);
+        r.bc(100, kIsOpen, 60200);
+        r.bc(99, kClosing, 60300);
+        CHECK(r.key(60350) == 0);
+    });
+    timed([](Rig& r) {  // polls go on, only the status is missing
+        r.bc(95, kOpening, 0);
+        CHECK(r.key(2000) == 0);
+        r.stop(2100);
+        CHECK(r.key(2110) == 0);
+    });
+}
+
+// The door may have arrived since the report, and the impulse would send it back.
+static void no_stop_right_before_end_stop() {
+    timed([](Rig& r) {
+        r.bc(1.5, kClosing, 0);
+        r.stop(10);
+        CHECK(r.key(50) == 0);
+        r.bc(0, kIsClosed, 100);
+        CHECK(r.key(150) == 0);
+        r.bc(1, kOpening, 1000);
+        CHECK(r.key(1050) == 0);  // the stop is done
+        r.stop(1060);
+        CHECK(r.key(1100) == kImpulse);  // away from the end stop
+    });
+    timed([](Rig& r) {
+        r.bc(98.5, kOpening, 0);
+        r.stop(10);
+        CHECK(r.key(50) == 0);
+    });
+}
+
+static void second_stop_needs_newer_movement_report() {
+    timed([](Rig& r) {
+        r.bc(30, kOpening, 0);
+        r.stop(10);
+        CHECK(r.key(20) == kImpulse);
+        r.stop(200);
+        CHECK(r.key(2100) == 0);
+        CHECK(r.key(2300) == 0);
+    });
+    timed([](Rig& r) {  // running down
+        r.bc(30, kOpening, 0);
+        r.stop(10);
+        CHECK(r.key(20) == kImpulse);
+        r.stop(200);
+        r.bc(31, kOpening, 250);
+        CHECK(r.key(300) == 0);
+        r.bc(31, kStopped, 450);
+        CHECK(r.key(500) == 0);
+        r.bc(31, kClosing, 1000);  // wall button
+        CHECK(r.key(1050) == 0);
+    });
+}
+
+static void stop_waits_for_late_start() {
+    timed([](Rig& r) {
+        r.bc(0, kIsClosed, 0);
+        r.open(0);
+        CHECK(r.key(10) == kOpenKey);
+        r.stop(200);
+        r.bc(0, kIsClosed, 2000);
+        CHECK(r.key(2050) == 0);
+        r.bc(1, kOpening, 2500);
+        CHECK(r.key(2550) == kImpulse);
+        r.bc(1, kStopped, 2900);
+        r.bc(2, kOpening, 5000);  // wall button
+        CHECK(r.key(5050) == 0);
+    });
+    timed([](Rig& r) {  // ... but not forever
+        r.bc(0, kIsClosed, 0);
+        r.open(0);
+        CHECK(r.key(10) == kOpenKey);
+        r.stop(200);
+        r.bc(1, kOpening, 31000);
+        CHECK(r.key(31050) == 0);
+    });
+    timed([](Rig& r) {  // nothing to wait for: the door is already open
+        r.bc(100, kIsOpen, 0);
+        r.open(0);
+        CHECK(r.key(10) == kOpenKey);
+        r.bc(100, kIsOpen, 200);
+        r.stop(300);
+        r.bc(99, kClosing, 1000);
+        CHECK(r.key(1050) == 0);
+    });
+}
+
+static void stop_during_reversal() {
+    timed([](Rig& r) {
+        r.bc(60, kClosing, 0);
+        r.open(10);
+        CHECK(r.key(20) == kOpenKey);
+        r.stop(200);
+        CHECK(r.key(210) == kImpulse);
+        r.bc(58, kClosing, 330);
+        CHECK(r.key(350) == 0);
+        r.bc(57, kStopped, 450);
+        CHECK(r.key(500) == 0);
+        r.bc(58, kOpening, 900);  // the open key wins after all
+        CHECK(r.key(950) == kImpulse);
+        r.bc(58, kStopped, 1300);
+        r.bc(57, kClosing, 3000);  // wall button
+        CHECK(r.key(3050) == 0);
+    });
+}
+
+static void open_during_closing() {
+    timed([](Rig& r) {
+        r.bc(60, kClosing, 0);
+        r.go(30, 10);
+        CHECK(r.key(20) == kCloseKey);
+        r.bc(55, kClosing, 200);
+        r.open(210);
+        CHECK(r.key(220) == kOpenKey);
+        r.bc(30, kClosing, 400);
+        CHECK(r.key(450) == 0);
+        r.bc(29, kStopped, 600);
+        r.bc(30, kOpening, 1000);
+        r.bc(60, kOpening, 2000);
+        CHECK(r.key(2050) == 0);
+    });
+}
+
+static void unfetched_target_expires_without_polls() {
+    timed([](Rig& r) {
+        r.bc(0, kIsClosed, 0);
+        r.go(50, 0);
+        r.bc(60, kOpening, 10000);  // somebody else
+        CHECK(r.key(10050) == 0);
+        CHECK(r.e.status().targetPosition == 0);
+    });
+}
+
+static void target_given_up_when_door_is_reversed() {
+    timed([](Rig& r) {
+        r.bc(30, kStopped, 0);
+        r.go(50, 0);
+        CHECK(r.key(10) == kOpenKey);
+        r.bc(40, kOpening, 1000);
+        r.bc(39, kClosing, 1500);  // light barrier or wall button
+        r.bc(50, kOpening, 5000);
+        CHECK(r.key(5050) == 0);
+    });
+}
+
+static void stop_on_standing_door_does_not_linger() {
+    for (bool viaPosition : {false, true}) {
+        timed([=](Rig& r) {
+            r.bc(30, kStopped, 0);
+            if (viaPosition) r.go(30, 0);
+            else r.stop(0);
+            r.bc(31, kOpening, 1000);  // wall button
+            CHECK(r.key(1050) == 0);
+        });
+    }
+}
+
+static void unknown_state_is_no_movement_report() {
+    timed([](Rig& r) {
+        r.bc(30, kOpening, 0);
+        r.bc(31, 0x10, 100);
+        CHECK(r.e.status().state == DoorState::Opening);
+        r.stop(150);
+        CHECK(r.key(160) == 0);
+        r.bc(32, kOpening, 300);
+        CHECK(r.key(350) == kImpulse);
+    });
+    Rig r{0, {}};
+    r.bc(31, 0x10, 0);
+    CHECK(!r.e.status().valid);
+}
+
 static void to_matter_100ths() {
     CHECK(door::toMatter100ths(1.0f) == 0);
     CHECK(door::toMatter100ths(0.0f) == 10000);
@@ -618,6 +925,19 @@ static void stale_controller_light_corrected_after_hold() {
     CHECK(!door::diff(s, last, 3600).any());
 }
 
+static void light_hold_ends_with_confirmation() {
+    hcp::Status s;
+    s.valid = true;
+    door::Reported last;
+    door::diff(s, last, 0);
+    door::noteControllerLight(last, true, 0);
+    CHECK(!door::diff(s, last, 100).any());
+    s.lightOn = true;
+    CHECK(!door::diff(s, last, 200).any());
+    s.lightOn = false;  // wall switch
+    CHECK(door::diff(s, last, 300).light == false);
+}
+
 static void moving_door_reports_engine_target() {
     hcp::Status s;
     s.valid = true;
@@ -689,12 +1009,28 @@ int main() {
     door_goes_before_light();
     light_command_expires_after_2s();
     stop_cancels_unsent_command();
+    next_target_while_running_down();
+    target_right_after_stop();
+    reversal_while_running_down();
+    changed_mind_twice_while_running_down();
+    target_within_run_down();
+    stop_needs_recent_movement_report();
+    no_stop_right_before_end_stop();
+    second_stop_needs_newer_movement_report();
+    stop_waits_for_late_start();
+    stop_during_reversal();
+    open_during_closing();
+    unfetched_target_expires_without_polls();
+    target_given_up_when_door_is_reversed();
+    stop_on_standing_door_does_not_linger();
+    unknown_state_is_no_movement_report();
     to_matter_100ths();
     target_to_percent();
     op_status();
     reporter_emits_only_changes();
     stale_controller_target_corrected_after_hold();
     stale_controller_light_corrected_after_hold();
+    light_hold_ends_with_confirmation();
     moving_door_reports_engine_target();
     target_hold_survives_clock_wrap();
     health_gate();

@@ -38,6 +38,7 @@ Updates diff(const hcp::Status& s, Reported& last, uint32_t nowMs) {
         emitIfChanged(u.target, last.target,
                       toMatter100ths(hcp::isMoving(s.state) ? s.targetPosition : s.currentPosition));
     emitIfChanged(u.opStatus, last.opStatus, operationalStatus(s));
+    if (s.lightOn == last.light) last.holdLightUntilMs = nowMs;  // confirmed
     if (!held(last.holdLightUntilMs)) emitIfChanged(u.light, last.light, s.lightOn);
     return u;
 }

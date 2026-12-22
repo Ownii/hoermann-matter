@@ -36,7 +36,8 @@ public:
     // Returns the reply to send, empty if none.
     std::vector<uint8_t> handleFrame(const uint8_t* frame, size_t len, uint32_t nowMs);
 
-    // Commands expire after 2 s if the drive does not fetch them.
+    // Commands expire after 2 s if the drive does not fetch them. A stop is only sent to a moving
+    // door; it waits for the start if an open/close was sent before.
     void open(uint32_t nowMs);
     void close(uint32_t nowMs);
     void stop(uint32_t nowMs);
@@ -47,29 +48,42 @@ public:
     const Status& status() const { return status_; }
 
 private:
-    struct Slot {  // a key press not yet sent
-        const Command* cmd = nullptr;
-        uint32_t sinceMs = 0;
+    struct Press {
+        const Command* key;
+        uint32_t atMs;
+    };
+    struct Halt {
+        DoorState movement;
+        uint32_t atMs;
+        bool byImpulse;  // else by the key for the other direction
+    };
+    struct Intent {  // what the user wants from the door
+        const Command* key = nullptr;  // open, close, impulse (stop) or none
+        uint32_t sinceMs = 0;          // last sign of life, for the expiry
+        bool sent = false;
+        float target = 0;  // intermediate position where open/close shall end, 0 = none
     };
 
-    void setDoor(const Command* command, uint32_t nowMs);
     void fillCommandRegs(uint16_t* readRegs, uint32_t nowMs);
-    void applyStatusRegister(int index, uint16_t value);
-    void followTarget(DoorState before, uint32_t nowMs);
+    void applyStatusRegister(int index, uint16_t value, uint32_t nowMs);
+    void onDoorState(DoorState state, uint32_t nowMs);
+    void expireDoor(uint32_t nowMs);
+    bool mayStop(uint32_t nowMs) const;
+    void doorKeySent(uint32_t nowMs);
     bool expectedLight(uint32_t nowMs) const;
 
     Status status_;
-    Slot door_;
-    Slot light_;
     const Command* running_ = nullptr;  // start sent, end outstanding
     uint32_t pressedAtMs_ = 0;
 
-    float gotoPosition_ = 0;  // intermediate target, 0 = none
-    bool gotoUp_ = false;
+    // The door: the intent, and what was sent but did not show in the reported state yet.
+    Intent door_;
+    std::optional<Press> start_;        // open/close sent, movement not yet reported
+    std::optional<Halt> halt_;          // a sent key ends this movement, end not yet reported
+    std::optional<uint32_t> movingMs_;  // time of the last door state, if that was a movement
 
-    std::optional<uint32_t> stoppedAtMs_;  // impulse sent, door not yet reported standing
-
-    bool lightWanted_ = false;              // what the light slot is for
+    std::optional<Press> light_;            // toggle not yet sent
+    bool lightWanted_ = false;              // what light_ is for
     std::optional<bool> lightAfterToggle_;  // toggle sent, not yet reported by the drive
     uint32_t toggledAtMs_ = 0;
 };

@@ -4,7 +4,7 @@ import time
 import unittest
 
 sys.dont_write_bytecode = True
-from hoermann_sim import Drive, HostTransport, Master, exchange
+from hoermann_sim import OPEN, STOPPED, Drive, HostTransport, Master, exchange
 
 HOST = sys.argv[1]
 
@@ -58,12 +58,24 @@ class SimE2E(unittest.TestCase):
                         self.state())
 
     def test_position_stops_halfway(self):
-        # The stop arrives up to three ticks late; a slow drive keeps that overshoot small.
-        self.drive.speed = 200 / 6
+        # The stop arrives up to three ticks late, then the drive runs down. A slow one overshoots less.
+        self.drive.speed = 200 / 8
         self.cmd("pos 50")
         self.assertTrue(self.until(lambda: self.drive.position > 0 and not self.drive.moving, 6), "did not stop")
         self.run_for(0.5)
         self.assertTrue(90 <= self.drive.position <= 110 and not self.drive.moving, self.drive.position)
+
+    def test_next_position_while_running_down(self):
+        self.drive.speed = 200 / 8
+        self.drive.exact, self.drive.state = 200.0, OPEN
+        self.run_for(0.2)
+        self.cmd("pos 70")
+        self.assertTrue(self.until(lambda: self.drive.stands_at, 4), "did not stop at the first position")
+        self.cmd("pos 40")
+        self.assertTrue(self.until(lambda: self.drive.state == STOPPED, 1), "did not run down")
+        self.assertTrue(self.until(lambda: self.drive.moving, 1), "did not start again")
+        self.assertTrue(self.until(lambda: not self.drive.moving, 6), "did not stop")
+        self.assertTrue(70 <= self.drive.position <= 90, self.drive.position)
 
     def test_light_on(self):
         self.cmd("light on")

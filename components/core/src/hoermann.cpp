@@ -28,11 +28,17 @@ constexpr uint16_t kBusScan[] = {0x0000, 0x0005, 0x0430, 0x10FF, 0xA845};
 constexpr uint32_t kKeyPressMs = 100;
 constexpr uint32_t kCommandTtlMs = 2000;
 constexpr uint32_t kDoorStartMs = 30000;  // generous: a drive may warn before it moves
+constexpr uint32_t kRecentMs = 1000;      // the drive reports every few 100 ms
+constexpr float kEndZone = 0.02f;         // travelled in about 200 ms
+constexpr uint32_t kRunDownMs = 2000;     // still moving after that: the impulse had no effect
 
 constexpr Command kOpenKey{0x0210, 0x0110, 0x0000};
 constexpr Command kCloseKey{0x0220, 0x0120, 0x0000};
 constexpr Command kImpulseKey{0x0240, 0x0140, 0x0000};
 constexpr Command kLampKey{0x0100, 0x0800, 0x0200};
+
+DoorState movement(const Command* key) { return key == &kOpenKey ? DoorState::Opening : DoorState::Closing; }
+DoorState endStop(const Command* key) { return key == &kOpenKey ? DoorState::Open : DoorState::Closed; }
 
 uint16_t word(const uint8_t* p) { return p[0] << 8 | p[1]; }
 
@@ -71,12 +77,10 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
         if (!isStatus && !inBlock(start, qty, kCommandAddr, kCommandRegCount)) return {};
         if (frame[6] != 2 * qty || len != 9u + 2 * qty) return {};
         if (isStatus) {
-            const DoorState before = status_.state;
+            expireDoor(nowMs);
             for (uint16_t i = 0; i < qty; ++i) {
-                applyStatusRegister(start - kStatusAddr + i, word(frame + 7 + 2 * i));
+                applyStatusRegister(start - kStatusAddr + i, word(frame + 7 + 2 * i), nowMs);
             }
-            if (!isMoving(status_.state)) stoppedAtMs_.reset();
-            followTarget(before, nowMs);
         }
         status_.lastFrameMs = nowMs;
         if (address == kBroadcast) return {};
@@ -135,27 +139,26 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
     return {};
 }
 
-void Engine::applyStatusRegister(int index, uint16_t value) {
+void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
     const uint8_t high = value >> 8;
     const uint8_t low = value & 0xFF;
 
     if (index == 1) {  // position: low byte current, high byte target
-        status_.targetPosition = high / 200.0f;
+        status_.targetPosition = door_.target > 0 ? door_.target : high / 200.0f;
         status_.currentPosition = low / 200.0f;
     } else if (index == 2) {  // door state
         switch (high) {
-            case 0x01: status_.state = DoorState::Opening; break;
-            case 0x02: status_.state = DoorState::Closing; break;
-            case 0x20: status_.state = DoorState::Open; break;
-            case 0x40: status_.state = DoorState::Closed; break;
-            case 0x80: status_.state = DoorState::HalfOpen; break;
-            case 0x09: status_.state = DoorState::MoveVenting; break;
-            case 0x05: status_.state = DoorState::MoveHalf; break;
-            case 0x0A: status_.state = DoorState::Vent; break;
-            case 0x00: status_.state = low == 0x61 ? DoorState::Vent : DoorState::Stopped; break;
-            default: break;  // unknown state: keep the last one
+            case 0x01: return onDoorState(DoorState::Opening, nowMs);
+            case 0x02: return onDoorState(DoorState::Closing, nowMs);
+            case 0x20: return onDoorState(DoorState::Open, nowMs);
+            case 0x40: return onDoorState(DoorState::Closed, nowMs);
+            case 0x80: return onDoorState(DoorState::HalfOpen, nowMs);
+            case 0x09: return onDoorState(DoorState::MoveVenting, nowMs);
+            case 0x05: return onDoorState(DoorState::MoveHalf, nowMs);
+            case 0x0A: return onDoorState(DoorState::Vent, nowMs);
+            case 0x00: return onDoorState(low == 0x61 ? DoorState::Vent : DoorState::Stopped, nowMs);
+            default: movingMs_.reset();  // unknown: keep the last state, but it is no longer current
         }
-        status_.valid = true;
     } else if (index == 6) {  // light
         const bool on = low == 0x14 || low == 0x10;
         if (on != status_.lightOn && on == lightAfterToggle_) lightAfterToggle_.reset();
@@ -163,17 +166,53 @@ void Engine::applyStatusRegister(int index, uint16_t value) {
     }
 }
 
-// Stops at the intermediate target, or drops it when it no longer applies.
-void Engine::followTarget(DoorState before, uint32_t nowMs) {
-    if (gotoPosition_ == 0) return;
-    const DoorState towards = gotoUp_ ? DoorState::Opening : DoorState::Closing;
-    if (!isMoving(status_.state)) {
-        const bool stoppedByOthers = before == towards;
-        if (stoppedByOthers || nowMs - door_.sinceMs > kDoorStartMs) return setDoor(nullptr, nowMs);
+// Matches a reported state with what was sent, then with the intent. An intent whose key is not
+// sent yet, or whose start is still to come, survives a standing door.
+void Engine::onDoorState(DoorState state, uint32_t nowMs) {
+    status_.state = state;
+    status_.valid = true;
+    if (halt_ && state != halt_->movement) halt_.reset();
+
+    if (!isMoving(state)) {
+        movingMs_.reset();
+        if (start_ && state == endStop(start_->key)) start_.reset();  // cannot start any more
+        if (!start_ && (door_.sent || door_.key == &kImpulseKey)) door_ = {};
+        return;
     }
-    status_.targetPosition = gotoPosition_;
-    const bool reached = gotoUp_ ? status_.currentPosition >= gotoPosition_ : status_.currentPosition <= gotoPosition_;
-    if (status_.state == towards && reached) stop(nowMs);
+
+    movingMs_ = nowMs;
+    // During a halt this may still be the movement before it.
+    if (start_ && !halt_ && state == movement(start_->key)) {
+        start_.reset();
+        door_.sinceMs = nowMs;
+    }
+    if (door_.target == 0) return;
+    if (state == movement(door_.key)) {
+        const bool reached = state == DoorState::Opening ? status_.currentPosition >= door_.target
+                                                         : status_.currentPosition <= door_.target;
+        if (reached) return stop(nowMs);
+        if (door_.sent) door_.sinceMs = nowMs;
+    } else if (door_.sent && !start_ && (state == DoorState::Opening || state == DoorState::Closing)) {
+        door_ = {};  // reversed by somebody else
+    }
+}
+
+void Engine::expireDoor(uint32_t nowMs) {
+    if (start_ && nowMs - start_->atMs > kDoorStartMs) start_.reset();
+    if (halt_ && nowMs - halt_->atMs > kDoorStartMs) halt_.reset();
+    if (door_.key == &kImpulseKey && start_) return;  // waits for the start
+    if (door_.key && nowMs - door_.sinceMs > (door_.sent ? kDoorStartMs : kCommandTtlMs)) door_ = {};
+}
+
+// The impulse key starts a standing door. So the last report must be a recent movement, and not the
+// run-down after the previous impulse.
+bool Engine::mayStop(uint32_t nowMs) const {
+    if (!movingMs_ || nowMs - *movingMs_ > kRecentMs) return false;
+    // About to reach the end stop: it may stand there by now.
+    if (status_.state == DoorState::Opening && status_.currentPosition > 1 - kEndZone) return false;
+    if (status_.state == DoorState::Closing && status_.currentPosition < kEndZone) return false;
+    if (!halt_ || !halt_->byImpulse) return true;
+    return static_cast<int32_t>(*movingMs_ - halt_->atMs) > static_cast<int32_t>(kRunDownMs);
 }
 
 void Engine::fillCommandRegs(uint16_t* readRegs, uint32_t nowMs) {
@@ -185,55 +224,64 @@ void Engine::fillCommandRegs(uint16_t* readRegs, uint32_t nowMs) {
         }
         return;
     }
-    const auto expired = [nowMs](const Slot& slot) { return slot.cmd && nowMs - slot.sinceMs > kCommandTtlMs; };
-    if (expired(door_)) setDoor(nullptr, nowMs);
-    if (expired(light_) || lightWanted_ == expectedLight(nowMs)) light_.cmd = nullptr;
+    expireDoor(nowMs);
+    if (light_ && (nowMs - light_->atMs > kCommandTtlMs || lightWanted_ == expectedLight(nowMs))) light_.reset();
 
-    // The impulse key would start a standing door, so a stop waits for a movement and for the
-    // effect of the previous stop.
-    const bool stopping = stoppedAtMs_ && nowMs - *stoppedAtMs_ <= kCommandTtlMs;
-    const bool canStop = isMoving(status_.state) && !stopping;
-    const bool doorReady = door_.cmd && (door_.cmd != &kImpulseKey || canStop);  // door first
-    Slot& next = doorReady ? door_ : light_;
-    if (!next.cmd) return;
-    if (&next == &light_) {
+    if (door_.key == &kImpulseKey ? mayStop(nowMs) : door_.key && !door_.sent) {  // door first
+        running_ = door_.key;
+        doorKeySent(nowMs);
+    } else if (light_) {
+        running_ = light_->key;
+        light_.reset();
         lightAfterToggle_ = lightWanted_;
         toggledAtMs_ = nowMs;
     } else {
-        stoppedAtMs_.reset();
-        if (next.cmd == &kImpulseKey) stoppedAtMs_ = nowMs;
+        return;
     }
-    readRegs[2] = next.cmd->start;
-    readRegs[3] = next.cmd->reg3;
-    running_ = next.cmd;
+    readRegs[2] = running_->start;
+    readRegs[3] = running_->reg3;
     pressedAtMs_ = nowMs;
-    next.cmd = nullptr;
 }
 
-// Every change of the door slot drops the position target.
-void Engine::setDoor(const Command* command, uint32_t nowMs) {
-    door_ = {command, nowMs};
-    gotoPosition_ = 0;
+void Engine::doorKeySent(uint32_t nowMs) {
+    if (door_.key == &kImpulseKey) {
+        halt_ = {status_.state, nowMs, true};
+        // An open/close sent just before may still win over the impulse: stay ready for one more.
+        if (start_ && !door_.sent) {
+            door_.sent = true;
+        } else {
+            start_.reset();
+            door_ = {};
+        }
+        return;
+    }
+    if (!halt_ && movingMs_ && status_.state != movement(door_.key)) halt_ = {status_.state, nowMs, false};
+    start_ = {door_.key, nowMs};
+    door_.sent = true;
+    door_.sinceMs = nowMs;
+    if (door_.target == 0) door_ = {};  // the drive stops at the end by itself
 }
 
-void Engine::open(uint32_t nowMs) { setDoor(&kOpenKey, nowMs); }
+void Engine::open(uint32_t nowMs) { door_ = {&kOpenKey, nowMs}; }
 
-void Engine::close(uint32_t nowMs) { setDoor(&kCloseKey, nowMs); }
+void Engine::close(uint32_t nowMs) { door_ = {&kCloseKey, nowMs}; }
 
-// Queued even if the door stands: an open/close just sent may not have moved it yet.
-void Engine::stop(uint32_t nowMs) { setDoor(&kImpulseKey, nowMs); }
+void Engine::stop(uint32_t nowMs) {
+    door_ = {};
+    if (start_ || isMoving(status_.state) || !status_.valid) door_ = {&kImpulseKey, nowMs};
+}
 
 void Engine::setPosition(int percentOpen, uint32_t nowMs) {
     // The first and last segments are inconsistent on Promatic4, so drive to the end stop there.
     if (percentOpen <= 5) return close(nowMs);
     if (percentOpen >= 95) return open(nowMs);
 
-    if (!status_.valid) return setDoor(nullptr, nowMs);  // direction unknown
+    door_ = {};
+    if (!status_.valid) return;  // direction unknown
     const int current = static_cast<int>(std::lround(status_.currentPosition * 100));
     if (percentOpen == current) return stop(nowMs);
-    gotoUp_ = percentOpen > current;
-    setDoor(gotoUp_ ? &kOpenKey : &kCloseKey, nowMs);
-    status_.targetPosition = gotoPosition_ = percentOpen / 100.0f;
+    door_ = {percentOpen > current ? &kOpenKey : &kCloseKey, nowMs};
+    status_.targetPosition = door_.target = percentOpen / 100.0f;
 }
 
 void Engine::setLight(bool on, uint32_t nowMs) {

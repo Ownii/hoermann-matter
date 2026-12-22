@@ -155,8 +155,8 @@ Decisions:
 **Interfaces:**
 - Consumes: `hcp_engine()`, `hcp_mutex()`, `now_ms()`, `door::*`.
 - Produces: `void matter_door_init(uint16_t coverEndpoint, uint16_t lightEndpoint);` and `esp_err_t matter_door_on_attribute(…)` called from the esp-matter attribute callback.
-- Commands: implement `chip::app::Clusters::WindowCovering::Delegate` (`HandleMovement` reads `TargetPositionLiftPercent100ths` → `door::onTargetChanged` → engine; `HandleStopMotion` → `stop`), set via `WindowCovering::SetDefaultDelegate`. Light: OnOff PRE_UPDATE → `setLight`. Verify these names in the installed SDK.
-- Reporting: periodic task every 100 ms takes a snapshot of `status()` under the mutex, runs `door::diff`, and applies updates (`CurrentPositionLiftPercent100ths`, `CurrentPositionLiftPercentage`, `TargetPositionLiftPercent100ths`, `OperationalStatus`, OnOff) with `esp_matter::attribute::update` under the CHIP stack lock. While applying, a `suppressing` flag makes the delegate and the light callback ignore the resulting calls.
+- Commands: implement `chip::app::Clusters::WindowCovering::Delegate` (`HandleMovement` reads `TargetPositionLiftPercent100ths`, calls `door::noteControllerTarget`, then `engine.setPosition(door::percentOpen(target), now)`; `HandleStopMotion` → `stop`), set via `WindowCovering::SetDefaultDelegate`. Light: OnOff PRE_UPDATE → `setLight`. Verify these names in the installed SDK.
+- Reporting: periodic task every 100 ms takes a snapshot of `status()` under the mutex, runs `door::diff(status, reported, now)` (emits nothing until the status is valid; Matter position attributes start null), and applies updates (`CurrentPositionLiftPercent100ths`, `CurrentPositionLiftPercentage`, `TargetPositionLiftPercent100ths`, `OperationalStatus`, OnOff) with `esp_matter::attribute::update` under the CHIP stack lock. While applying, a `suppressing` flag makes the delegate and the light callback ignore the resulting calls.
 
 - [ ] **Step 1:** Implement.
 - [ ] **Step 2:** `make fw fw-sim` → build OK, `make test e2e` PASS.

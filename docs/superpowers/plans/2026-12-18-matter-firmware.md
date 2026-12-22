@@ -17,14 +17,14 @@
 - HCP registers/values exactly as in `hoermann.cpp` of 14yannick/esphome-hcpbridge (MIT, keep copyright notice in `components/core/NOTICE`): commands 0x9C41, status broadcast 0x9D31 (9 regs), read block 0x9CB9; key press start → end after **100 ms**; `setPosition` ≤ **5** → close, ≥ **95** → open.
 - Hörmann position 0.0 = closed, 1.0 = open (register byte / 200). Matter lift percent100ths 0 = open, 10000 = closed.
 - Matter: endpoint 1 Window Covering (Lift + PositionAwareLift), endpoint 2 On/Off Light. Test VID **0xFFF1**, PID **0x8000**, esp-matter test DAC.
-- Setup passcode/discriminator **never** the public defaults (20202021/3840): generated into gitignored `secrets/sdkconfig.secrets`.
+- Setup passcode/discriminator **never** the public defaults (20202021/3840): generated into gitignored `secrets/chip_project_config.h`.
 - OTA: `POST /ota` on port 80, image must be signed with `secrets/ota_signing_key.pem` (IDF signed-apps-without-secure-boot); rollback if WLAN, Matter or bus not all up within **300 s**.
 - Factory reset: BOOT button (**GPIO0**) held **10 s**.
 - Toolchains live in `/Library/Repos/esp` (excluded from the endpoint scanner); scratch in `/Library/Repos/temp`. Disk has ~22 GB free: shallow clones only.
 
 ## Review Focus
 
-1. **Uncommissioned board, public passcode:** anyone in BLE range could pair and open the garage → Task 4 build check fails when the sdkconfig contains `20202021`.
+1. **Uncommissioned board, public passcode:** anyone in BLE range could pair and open the garage → Task 4 `static_assert` breaks the build on the public default.
 2. **Stale command after bus outage:** a command queued while the drive is silent must not fire minutes later → Task 1 test `command_expires_after_2s`.
 3. **Stop right after open:** a second command while the first is still being "pressed" must not be dropped silently → Task 1 test `command_queued_behind_running_press`.
 4. **Feedback loops:** device-side attribute updates (light state, target from remote) must not trigger new drive commands → Task 2 test `reporter_emits_only_changes` + suppress flag in Task 6.
@@ -119,16 +119,17 @@ Port rules (deviations from the original, all deliberate):
 
 **Files:**
 - Create: `CMakeLists.txt`, `main/CMakeLists.txt`, `main/idf_component.yml` (esp_matter dependency), `main/app_main.cpp` (esp-matter node with endpoint 1 Window Covering Lift+PA_LF and endpoint 2 On/Off Light, no logic yet), `partitions.csv`, `sdkconfig.defaults`, `tools/gen_secrets.sh`
-- Modify: `Makefile` (`fw` → normal build in `build/`, `fw-sim` → `build-sim/` with `sdkconfig.defaults.sim`, both with `SDKCONFIG_DEFAULTS="sdkconfig.defaults[;sdkconfig.defaults.sim];secrets/sdkconfig.secrets"`; `fw` fails if `grep -q 20202021` in the resulting sdkconfig), `README.md` (setup, build, first flash over USB with BOOT held)
+- Modify: `Makefile` (`fw` → normal build in `build/`, `fw-sim` → `build-sim/` with `sdkconfig.defaults.sim`, via `SDKCONFIG_DEFAULTS="sdkconfig.defaults[;sdkconfig.defaults.sim]"` and a separate `SDKCONFIG` per build dir; both fail with a clear message if `secrets/` is missing), `README.md` (setup, build, first flash over USB with BOOT held)
 
 Decisions:
-- Install ESP-IDF + esp-matter under `/Library/Repos/esp`. Prefer the registry component `espressif/esp_matter` (no full connectedhomeip clone); only if that fails clone esp-matter `--depth 1` with `install.sh` for esp32 only. Pick the newest esp-matter release and the IDF version its README requires; record both in README.
+- Toolchain is installed: ESP-IDF v6.0.2 in `/Library/Repos/esp`, `espressif/esp_matter` 1.6.1~1 from the component registry (pin exactly). Record both in README with the activation lines.
 - `sdkconfig.defaults`: target esp32s3, 4 MB flash, custom `partitions.csv`, size optimisation, NimBLE for commissioning, console on USB-Serial-JTAG with esp-matter console enabled, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, signed apps without secure boot + `CONFIG_SECURE_BOOT_SIGNING_KEY="secrets/ota_signing_key.pem"`. Verify each Kconfig name against the installed IDF/esp-matter; if S3 offers no signed-apps-without-secure-boot option, stop and report (fallback would be an own signature check in the app).
-- `gen_secrets.sh`: refuses to overwrite; writes `secrets/ota_signing_key.pem` (`espsecure.py generate_signing_key --version 2 --scheme rsa3072`) and `secrets/sdkconfig.secrets` with random passcode (1..99999998, not one of the invalid codes in the Matter spec) and discriminator (0..4095) using the Kconfig names CHIP's ESP32 port reads for the setup code (verify names). Prints a warning to back up `secrets/`.
+- `gen_secrets.sh`: refuses to overwrite; writes `secrets/ota_signing_key.pem` (`espsecure.py generate_signing_key --version 2 --scheme rsa3072`) and `secrets/chip_project_config.h` (referenced by `CONFIG_CHIP_PROJECT_CONFIG`) defining `CHIP_DEVICE_CONFIG_USE_TEST_SETUP_PIN_CODE` (random 1..99999998, not one of the invalid codes in the Matter spec, not 20202021) and `CHIP_DEVICE_CONFIG_USE_TEST_SETUP_DISCRIMINATOR` (random 0..4095, not 3840). Prints a warning to back up `secrets/`. `main/app_main.cpp` has `static_assert`s that neither value is the public default, so a build without the secrets header cannot succeed.
+- At boot the serial log prints the QR payload and the manual pairing code.
 
-- [ ] **Step 1:** Install toolchain, verify `idf.py --version`.
+- [ ] **Step 1:** Activate the toolchain, verify `idf.py --version`.
 - [ ] **Step 2:** Create files, `tools/gen_secrets.sh`, `make fw` → build succeeds, app fits slot, `espsecure.py verify_signature --version 2 --keyfile secrets/ota_signing_key.pem build/hoermann-matter.bin` OK, same with a throwaway key in `/Library/Repos/temp` → fails.
-- [ ] **Step 3:** Temporarily set passcode 20202021 → `make fw` fails; revert.
+- [ ] **Step 3:** Temporarily set the passcode in the secrets header to 20202021 → `make fw` fails on the static_assert; revert and rebuild.
 - [ ] **Step 4:** Commit `feat(fw): esp-matter skeleton, partitions, signing`.
 
 ### Task 5: HCP transport on the ESP

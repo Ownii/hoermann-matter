@@ -195,10 +195,7 @@ void Engine::close(uint32_t nowMs) { setDoor(&kCloseKey, nowMs); }
 void Engine::stop(uint32_t nowMs) {
     // The impulse key would start a standing door, so only send it while moving.
     // Otherwise just drop an unsent open/close so it does not fire after the stop.
-    const DoorState s = status_.state;
-    const bool moving = s == DoorState::Opening || s == DoorState::Closing || s == DoorState::MoveHalf ||
-                        s == DoorState::MoveVenting;
-    setDoor(moving ? &kImpulseKey : nullptr, nowMs);
+    setDoor(isMoving(status_.state) ? &kImpulseKey : nullptr, nowMs);
 }
 
 void Engine::setPosition(int percentOpen, uint32_t nowMs) {

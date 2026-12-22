@@ -11,6 +11,11 @@ uint16_t crc16(const uint8_t* data, size_t len);  // Modbus CRC, sent low byte f
 
 enum class DoorState { Open, Opening, Closed, Closing, HalfOpen, MoveVenting, Vent, MoveHalf, Stopped };
 
+inline bool isMoving(DoorState s) {
+    return s == DoorState::Opening || s == DoorState::Closing || s == DoorState::MoveVenting ||
+           s == DoorState::MoveHalf;
+}
+
 struct Status {
     float currentPosition = 0;  // 0 = closed, 1 = open
     float targetPosition = 0;

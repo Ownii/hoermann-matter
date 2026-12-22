@@ -11,23 +11,16 @@ namespace door {
 
 uint16_t toMatter100ths(float hoermannPos);  // 0 = closed, 1 = open
 
-enum class Action { None, Open, Close, Stop, GoTo };
-
-struct Decision {
-    Action action;
-    int percentOpen;  // only for GoTo
-};
-
-Decision onTargetChanged(uint16_t target100ths);
+// TargetPosition -> argument for Engine::setPosition (which maps the ends to close/open).
+int percentOpen(uint16_t target100ths);
 
 uint8_t operationalStatus(const hcp::Status& s);
 
-// Last known Matter attribute values; -1 = never.
+// Last known Matter attribute values; empty = never.
 struct Reported {
-    int32_t current100ths = -1;
-    int32_t target100ths = -1;
-    int16_t opStatus = -1;
-    int8_t light = -1;
+    std::optional<uint16_t> current, target;
+    std::optional<uint8_t> opStatus;
+    std::optional<bool> light;
     uint32_t holdTargetUntilMs = 0;
 };
 

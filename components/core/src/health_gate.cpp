@@ -2,9 +2,11 @@
 
 namespace ota {
 
-Verdict evaluate(bool wifiUp, bool matterUp, bool busUp, uint32_t elapsedMs, uint32_t limitMs) {
+static constexpr uint32_t kLimitMs = 300000;
+
+Verdict evaluate(bool wifiUp, bool matterUp, bool busUp, uint32_t elapsedMs) {
     if (wifiUp && matterUp && busUp) return Verdict::MarkValid;
-    return elapsedMs >= limitMs ? Verdict::Rollback : Verdict::Wait;
+    return elapsedMs >= kLimitMs ? Verdict::Rollback : Verdict::Wait;
 }
 
 }  // namespace ota

@@ -289,11 +289,15 @@ static void to_matter_100ths() {
     CHECK(door::toMatter100ths(-0.2f) == 10000);
 }
 
-static void target_decisions() {
-    CHECK(door::onTargetChanged(0).action == door::Action::Open);
-    CHECK(door::onTargetChanged(10000).action == door::Action::Close);
-    door::Decision d = door::onTargetChanged(2500);
-    CHECK(d.action == door::Action::GoTo && d.percentOpen == 75);
+static void target_to_percent() {
+    CHECK(door::percentOpen(0) == 100);
+    CHECK(door::percentOpen(10000) == 0);
+    CHECK(door::percentOpen(2500) == 75);
+    hcp::Engine a, b;
+    a.setPosition(door::percentOpen(0), 0);
+    CHECK(poll(a, 0) == (Regs{0x0210, 0}));
+    b.setPosition(door::percentOpen(10000), 0);
+    CHECK(poll(b, 0) == (Regs{0x0220, 0}));
 }
 
 static void op_status() {
@@ -393,7 +397,7 @@ int main() {
     light_command_expires_after_2s();
     stop_cancels_unsent_command();
     to_matter_100ths();
-    target_decisions();
+    target_to_percent();
     op_status();
     reporter_emits_only_changes();
     stale_controller_target_corrected_after_hold();

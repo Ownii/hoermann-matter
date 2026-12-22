@@ -2,6 +2,7 @@
 #include <unistd.h>
 
 #include <esp_err.h>
+#include <esp_log.h>
 #include <esp_matter.h>
 #include <esp_matter_console.h>
 #include <freertos/FreeRTOS.h>
@@ -31,20 +32,44 @@ extern "C" void linenoiseSetReadCharacteristics()
     });
 }
 
+// These two errors persist across reboots. Aborting would be a boot loop that only USB can fix, so
+// give up the stored data (pairing, Wi-Fi) instead; the board can be commissioned again over BLE.
+static void init_nvs()
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW("app", "NVS unusable (%s), erasing it: pairing is lost", esp_err_to_name(err));
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+}
+
 extern "C" void app_main()
 {
     using namespace esp_matter;
-    using namespace cluster::window_covering;
+    using namespace chip::app::Clusters;
+    namespace feature = cluster::window_covering::feature;
 
-    ESP_ERROR_CHECK(nvs_flash_init());
+    init_nvs();
 
     node::config_t node_config;
     node_t *node = node::create(&node_config, nullptr, nullptr);
 
-    // Endpoint 1. The position attributes default to null (unknown).
+    // Endpoint 1
     endpoint::window_covering::config_t cover_config;
     cover_config.window_covering.feature_flags = feature::lift::get_id() | feature::position_aware_lift::get_id();
-    endpoint::window_covering::create(node, &cover_config, ENDPOINT_FLAG_NONE, nullptr);
+    endpoint_t *cover = endpoint::window_covering::create(node, &cover_config, ENDPOINT_FLAG_NONE, nullptr);
+
+    // esp-matter restores the current position from NVS. It is unknown until the drive reports it, so
+    // reset it to null. The target position is not persisted and starts as null.
+    esp_matter_attr_val_t unknown = esp_matter_nullable_uint16(nullable<uint16_t>());
+    esp_err_t err = attribute::set_val(attribute::get(endpoint::get_id(cover), WindowCovering::Id,
+                                                      WindowCovering::Attributes::CurrentPositionLiftPercent100ths::Id),
+                                       &unknown, false);
+    if (err != ESP_ERR_NOT_FINISHED) { // means: was already null
+        ESP_ERROR_CHECK(err);
+    }
 
     // Endpoint 2
     endpoint::on_off_light::config_t light_config;

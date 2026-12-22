@@ -17,10 +17,10 @@
 ## Grundsatzentscheidungen
 - esp-matter / ESP-IDF, Matter über WLAN - offizielles SDK, S3 hat kein Thread.
 - Eigene Firmware ersetzt ESPHome, kein matterbridge/MQTT - weniger bewegliche Teile.
-- Antrieb Serie 4 (UAP1-HCP-Emulation) - Protokoll wie in HCPBridgeMqtt (Modbus RTU).
+- Antrieb Serie 4 (UAP1-HCP-Emulation) - Protokoll-Logik `hoermann.cpp/.h` aus 14yannick/esphome-hcpbridge (MIT, mit Lizenzhinweis) übernommen; Arduino-Teile (UART, Zeit, Modbus) durch ESP-IDF ersetzt. Der ESPHome-/Home-Assistant-Teil entfällt.
 - Matter-Gerätetyp Window Covering (Lift, Position %) - überall unterstützt; Darstellung als Rollladen wird hingenommen.
 - Zusätzlich Antriebslicht als On/Off-Licht; keine Lüftungs-/Halböffnungs-Schalter.
-- Testen ohne Motor: Host-Unit-Tests (Protokoll, Torlogik, Signaturprüfung) plus ein Python-Antriebssimulator im Repo, der mit dem TyNet-Board spricht. Kein USB-RS485-Adapter, kein Nachbau als Mac-Variante.
+- Testen ohne Motor: Host-Unit-Tests (Protokoll, Torlogik, Signaturprüfung) plus ein Python-Antriebssimulator im Repo (Modbus-Master über pymodbus), der mit dem TyNet-Board spricht. Kein USB-RS485-Adapter, kein Nachbau als Mac-Variante.
 - OTA herstellerspezifisch: Push per HTTP-Upload, Image-Signatur gegen eingebauten Schlüssel geprüft; kein Matter-OTA (Test-VID nicht im DCL, Controller kein OTA Provider).
 
 ## Annahmen
@@ -28,7 +28,6 @@
 - Erstes Flashen einmalig per USB-C; danach nur noch OTA.
 - Flash wird vor dem ersten Flashen per `esptool.py flash_id` geprüft. Die TyNet-Images nennen mal 4 MB, mal 8 MB. Bei 4 MB wird es mit zwei OTA-Slots à ~1,9 MB eng, ist aber machbar (Größenoptimierung).
 - RS485 an GPIO17 (TX) und GPIO18 (RX), 57600 8E1, Modbus-Slave 2. Die Senderichtung schaltet das Board selbst.
-- Das HCP-Protokoll wird aus den dokumentierten Registern neu geschrieben, nicht kopiert. Grund: Die Vorlage für Serie 4 steht unter PolyForm Noncommercial bzw. hat gar keine Lizenz.
 - Upload-Endpunkt nur im LAN erreichbar, ohne zusätzliches Passwort; die Signatur ist die Absicherung. Downgrade auf ältere signierte Versionen bleibt möglich.
 - Werksreset (Kopplungen und WLAN löschen): BOOT-Taste 10 s halten. Wird die letzte Kopplung per Matter entfernt, öffnet sich das Kopplungsfenster ebenfalls neu.
 - Der Test-Build schickt den Busverkehr über die USB-Konsole statt über RS485. Den echten RS485/UART-Pfad prüft erst die Abnahme am Motor.

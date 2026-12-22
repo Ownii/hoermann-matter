@@ -20,6 +20,8 @@ struct Status {
     uint32_t lastFrameMs = 0;
 };
 
+struct Command;  // register values of a simulated key press
+
 // Not thread-safe; callers lock.
 class Engine {
 public:
@@ -34,22 +36,19 @@ public:
     const Status& status() const { return status_; }
 
 private:
-    struct Command;
+    struct Slot {  // a key press not yet sent
+        const Command* cmd = nullptr;
+        uint32_t sinceMs = 0;
+    };
 
-    void press(const Command& command, uint32_t nowMs);
-    void pressStop(uint32_t nowMs);
-    void fillCommandRegs(uint32_t nowMs);
-    void writeRegister(uint16_t address, uint16_t value, uint32_t nowMs);
+    void setDoor(const Command* command, uint32_t nowMs);
+    void fillCommandRegs(uint16_t* readRegs, uint32_t nowMs);
+    void applyStatusRegister(int index, uint16_t value, uint32_t nowMs);
 
     Status status_;
-    uint16_t readRegs_[8] = {};    // 0x9CB9
-    uint16_t statusRegs_[9] = {};  // 0x9D31
-
-    const Command* pending_ = nullptr;  // door command, not yet sent
-    const Command* pendingLight_ = nullptr;
+    Slot door_;
+    Slot light_;
     const Command* running_ = nullptr;  // start sent, end outstanding
-    uint32_t pendingSinceMs_ = 0;
-    uint32_t lightSinceMs_ = 0;
     uint32_t pressedAtMs_ = 0;
 
     float gotoPosition_ = 0;  // intermediate target, 0 = none

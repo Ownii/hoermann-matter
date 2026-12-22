@@ -236,6 +236,49 @@ static void state_decode() {
     CHECK(e.status().state == DoorState::Vent);
 }
 
+static void boot_state_decoded_from_first_broadcast() {
+    hcp::Engine e;
+    poll(e, 0);
+    CHECK(!e.status().valid);
+    broadcast(e, 100, 0x00);
+    CHECK(e.status().valid);
+    CHECK(e.status().state == DoorState::Stopped);
+    send(e, statusFrame(0, 100, 0x0061));
+    CHECK(e.status().state == DoorState::Vent);
+    send(e, statusFrame(0, 100, 0x0000));
+    CHECK(e.status().state == DoorState::Stopped);
+}
+
+static void light_does_not_drop_door_command() {
+    hcp::Engine e;
+    e.open(0);
+    e.setLight(true, 0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+    CHECK(poll(e, 150) == (Regs{0x0110, 0}));
+    CHECK(poll(e, 160) == (Regs{0x0100, 0x0200}));
+    CHECK(poll(e, 300) == (Regs{0x0800, 0x0200}));
+}
+
+static void door_goes_before_light() {
+    hcp::Engine e;
+    e.setLight(true, 0);
+    e.open(0);
+    CHECK(poll(e, 0) == (Regs{0x0210, 0}));
+}
+
+static void light_command_expires_after_2s() {
+    hcp::Engine e;
+    e.setLight(true, 0);
+    CHECK(poll(e, 3000) == (Regs{0, 0}));
+}
+
+static void stop_cancels_unsent_command() {
+    hcp::Engine e;
+    e.close(0);
+    e.stop(10);
+    CHECK(poll(e, 20) == (Regs{0, 0}));
+}
+
 int main() {
     crc_known_vector();
     bad_crc_ignored();
@@ -258,6 +301,11 @@ int main() {
     position_reversal_not_stopped();
     position_limits();
     state_decode();
+    boot_state_decoded_from_first_broadcast();
+    light_does_not_drop_door_command();
+    door_goes_before_light();
+    light_command_expires_after_2s();
+    stop_cancels_unsent_command();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

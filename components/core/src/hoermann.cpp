@@ -101,7 +101,6 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
         return {};
     }
 
-    status_.valid = true;
     status_.lastFrameMs = nowMs;
     if (address == kBroadcast) return {};
     appendCrc(reply);
@@ -133,7 +132,7 @@ void Engine::writeRegister(uint16_t address, uint16_t value, uint32_t nowMs) {
             pressStop(nowMs);
             gotoPosition_ = 0;
         }
-    } else if (index == 2 && highChanged) {  // door state
+    } else if (index == 2 && (!status_.valid || value != previous)) {  // door state
         switch (value >> 8) {
             case 0x01: status_.state = DoorState::Opening; break;
             case 0x02: status_.state = DoorState::Closing; break;
@@ -146,6 +145,7 @@ void Engine::writeRegister(uint16_t address, uint16_t value, uint32_t nowMs) {
             case 0x00: status_.state = (value & 0xFF) == 0x61 ? DoorState::Vent : DoorState::Stopped; break;
             default: break;  // unknown state: keep the last one
         }
+        status_.valid = true;
     } else if (index == 6 && lowChanged) {  // light
         status_.lightOn = (value & 0xFF) == 0x14 || (value & 0xFF) == 0x10;
     }
@@ -158,17 +158,21 @@ void Engine::fillCommandRegs(uint32_t nowMs) {
             readRegs_[3] = running_->reg3;
             running_ = nullptr;
         }
-    } else if (pending_) {
-        if (nowMs - pendingSinceMs_ > kCommandTtlMs) {
-            gotoPosition_ = 0;
-        } else {
-            readRegs_[2] = pending_->start;
-            readRegs_[3] = pending_->reg3;
-            running_ = pending_;
-            pressedAtMs_ = nowMs;
-        }
-        pending_ = nullptr;
+        return;
     }
+    if (pending_ && nowMs - pendingSinceMs_ > kCommandTtlMs) {
+        pending_ = nullptr;
+        gotoPosition_ = 0;
+    }
+    if (pendingLight_ && nowMs - lightSinceMs_ > kCommandTtlMs) pendingLight_ = nullptr;
+
+    const Command*& next = pending_ ? pending_ : pendingLight_;  // door first
+    if (!next) return;
+    readRegs_[2] = next->start;
+    readRegs_[3] = next->reg3;
+    running_ = next;
+    pressedAtMs_ = nowMs;
+    next = nullptr;
 }
 
 void Engine::press(const Command& command, uint32_t nowMs) {
@@ -196,6 +200,7 @@ void Engine::close(uint32_t nowMs) {
 
 void Engine::stop(uint32_t nowMs) {
     gotoPosition_ = 0;
+    pending_ = nullptr;  // an unsent open/close must not fire after stop
     pressStop(nowMs);
 }
 
@@ -213,7 +218,9 @@ void Engine::setPosition(int percentOpen, uint32_t nowMs) {
 }
 
 void Engine::setLight(bool on, uint32_t nowMs) {
-    if (on != status_.lightOn) press(Command::lamp, nowMs);
+    if (on == status_.lightOn) return;
+    pendingLight_ = &Command::lamp;
+    lightSinceMs_ = nowMs;
 }
 
 }  // namespace hcp

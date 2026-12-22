@@ -16,7 +16,7 @@ struct Status {
     float targetPosition = 0;
     DoorState state = DoorState::Closed;
     bool lightOn = false;
-    bool valid = false;  // at least one frame from the drive was processed
+    bool valid = false;  // door state received from a status broadcast
     uint32_t lastFrameMs = 0;
 };
 
@@ -45,9 +45,11 @@ private:
     uint16_t readRegs_[8] = {};    // 0x9CB9
     uint16_t statusRegs_[9] = {};  // 0x9D31
 
-    const Command* pending_ = nullptr;  // not yet sent
+    const Command* pending_ = nullptr;  // door command, not yet sent
+    const Command* pendingLight_ = nullptr;
     const Command* running_ = nullptr;  // start sent, end outstanding
     uint32_t pendingSinceMs_ = 0;
+    uint32_t lightSinceMs_ = 0;
     uint32_t pressedAtMs_ = 0;
 
     float gotoPosition_ = 0;  // intermediate target, 0 = none

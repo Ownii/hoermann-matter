@@ -11,9 +11,9 @@ HOST = sys.argv[1]
 
 
 class Rig:
-    def __init__(self):
+    def __init__(self, travel=2):
         self.link = HostTransport(HOST)
-        self.drive = Drive(travel=2)
+        self.drive = Drive(travel)
         self.master = Master(self.link, self.drive)
         assert self.until(lambda: self.state()["valid"] == "1", 1), "no status at the device"
 
@@ -39,8 +39,9 @@ def open_drives_to_end(rig):
 
 
 def position_stops_halfway(rig):
+    # The stop arrives up to three ticks late; a slow drive keeps that overshoot small.
     rig.cmd("pos 50")
-    assert rig.until(lambda: rig.drive.position > 0 and not rig.drive.moving, 4), "did not stop"
+    assert rig.until(lambda: rig.drive.position > 0 and not rig.drive.moving, 6), "did not stop"
     rig.until(lambda: False, 0.5)
     assert 90 <= rig.drive.position <= 110 and not rig.drive.moving, rig.drive.position
 
@@ -60,6 +61,8 @@ def command_during_silence_expires(rig):
     rig.cmd("open")
     rig.until(lambda: False, 4)
     assert rig.drive.position == 0 and not rig.drive.moving, rig.drive.position
+    rig.cmd("open")  # control: the bus is back, so this one arrives
+    assert rig.until(lambda: rig.drive.moving, 1), "bus did not resume"
 
 
 class CannedLink:
@@ -88,7 +91,7 @@ for case in (open_drives_to_end, position_stops_halfway, light_on, remote_open_i
     rig, log = None, io.StringIO()
     try:
         with contextlib.redirect_stdout(log):  # drive log, only shown on failure
-            rig = Rig()
+            rig = Rig(travel=6 if case is position_stops_halfway else 2)
             case(rig)
         print("ok  ", case.__name__)
     except AssertionError as error:

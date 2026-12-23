@@ -122,4 +122,4 @@ Flash the `make fw-sim` build (as above, with `-B build-sim`), close the monitor
 uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem…
 ```
 
-It takes `remote open|close|stop`, `light`, `quiet <seconds>` and `q`. This firmware does not use RS485, so it does not work in the drive. The simulator also shows the log of the firmware, and reconnects when the board restarts.
+It takes `remote open|close|stop`, `light`, `quiet <seconds>` and `q`. This firmware does not use RS485, so it does not work in the drive. The simulator also shows the log of the firmware (`--log <file>` keeps all of it, including Matter), and reconnects when the board restarts.

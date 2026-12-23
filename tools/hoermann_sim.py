@@ -55,8 +55,13 @@ class HostTransport:
         self.process.stdout.close()
 
 
+full_log = None  # file for --log
+
+
 def show_log(line):
     """Prints a log line of the device. It may start within another one: Matter prints in parts."""
+    if full_log and line.strip():
+        full_log.write(f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n")
     if match := LOG.search(line):
         print(match[0].rstrip(), flush=True)
 
@@ -280,8 +285,9 @@ class Master:
         state = (NAMES[self.drive.state], self.drive.light)
         if state != self.shown:
             self.shown = state
-            print(f"drive: {state[0]} at {self.drive.position / 2:.0f} %, light {'on' if state[1] else 'off'}",
-                  flush=True)
+            line = f"drive: {state[0]} at {self.drive.position / 2:.0f} %, light {'on' if state[1] else 'off'}"
+            print(line, flush=True)
+            show_log(line)  # no log line of the board, only goes to --log
         time.sleep(TICK_S)
 
     def command(self, text):
@@ -312,7 +318,11 @@ def main():
     target.add_argument("--host", help="path of the host binary")
     target.add_argument("--serial", help="serial port of the board")
     parser.add_argument("--travel", type=float, default=15, help="seconds from closed to open (default 15)")
+    parser.add_argument("--log", help="file for the full log of the board, including Matter")
     args = parser.parse_args()
+    if args.log:
+        global full_log
+        full_log = open(args.log, "a", buffering=1)
 
     link = HostTransport(args.host) if args.host else SerialTransport(args.serial)
     lines = queue.Queue()

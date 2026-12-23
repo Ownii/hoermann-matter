@@ -25,7 +25,9 @@ struct Status {
     DoorState state = DoorState::Closed;
     bool lightOn = false;
     bool valid = false;  // door state received from a status broadcast
-    uint32_t lastFrameMs = 0;
+    uint32_t lastFrameMs = 0;  // last good frame
+    uint32_t frames = 0;
+    uint32_t goodFrames = 0;  // the others: CRC, address or content wrong, or our own echoed reply
 };
 
 inline constexpr uint32_t kCommandTtlMs = 2000;

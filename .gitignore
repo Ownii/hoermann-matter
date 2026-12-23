@@ -5,3 +5,4 @@ sdkconfig.old
 build-host/
 build-sim/
 secrets/
+/stock.bin

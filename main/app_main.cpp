@@ -1,6 +1,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <app/server/Server.h>
 #include <esp_err.h>
 #include <esp_log.h>
 #include <esp_matter.h>
@@ -49,11 +50,35 @@ static void init_nvs()
     ESP_ERROR_CHECK(err);
 }
 
+// Matter itself opens the pairing window only at boot. Over IP only: BLE is off since the first
+// pairing, Wi-Fi stays connected. A failed first pairing also ends up here, usually with the window
+// still open.
+static void reopen_pairing_window()
+{
+    chip::Server &server = chip::Server::GetInstance();
+    chip::CommissioningWindowManager &window = server.GetCommissioningWindowManager();
+    if (server.GetFabricTable().FabricCount() > 0 || window.IsCommissioningWindowOpen()) {
+        return;
+    }
+    const CHIP_ERROR err = window.OpenBasicCommissioningWindow(
+        chip::System::Clock::Seconds32(CHIP_DEVICE_CONFIG_DISCOVERY_TIMEOUT_SECS),
+        chip::CommissioningWindowAdvertisement::kDnssdOnly);
+    if (err == CHIP_NO_ERROR) {
+        ESP_LOGI("app", "last pairing removed, pairing over Wi-Fi is open for %d s",
+                 CHIP_DEVICE_CONFIG_DISCOVERY_TIMEOUT_SECS);
+    } else {
+        ESP_LOGE("app", "last pairing removed, cannot open pairing: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+// Runs in the Matter task with the stack locked.
 static void on_matter_event(const chip::DeviceLayer::ChipDeviceEvent *event, intptr_t)
 {
     using namespace chip::DeviceLayer;
     if (event->Type == DeviceEventType::kServerReady) { // initialized and listening on the network
         ota_note_matter_ready();
+    } else if (event->Type == DeviceEventType::kFabricRemoved) { // already out of the fabric table
+        reopen_pairing_window();
     } else if (event->Type == DeviceEventType::kWiFiConnectivityChange) {
         if (event->WiFiConnectivityChange.Result == kConnectivity_Lost) { // IPv4_Lost comes 2 min later
             ota_note_wifi(false);

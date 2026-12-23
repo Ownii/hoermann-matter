@@ -36,18 +36,51 @@ Hold BOOT while plugging in USB-C, then:
 
 ```sh
 esptool flash-id     # must report at least 4 MB
+esptool read-flash 0 ALL stock.bin     # backup, restore with: esptool write-flash 0 stock.bin
 idf.py -B build -p /dev/cu.usbmodem* erase-flash flash
 ```
 
+If a command cannot connect, the previous one has left download mode: repeat the step with BOOT. With more than one `/dev/cu.usbmodem*`, write out the port.
+
 Unplug and replug without BOOT, then `idf.py -B build -p /dev/cu.usbmodem* monitor`. The boot log shows the QR code payload (`SetupQRCode`) and the manual pairing code. `erase-flash` removes leftovers of the previous firmware; it also deletes pairing and Wi-Fi data, so leave it out when reflashing.
 
-The same port is a console. To join Wi-Fi without BLE commissioning:
+### Pairing
+
+An unpaired board accepts pairing only for 15 minutes after power-on.
+
+- **Google Home:** first create a Matter integration with VID `0xFFF1` and PID `0x8000` in the Google Home Developer Console.
+- **Apple Home:** accept the warning about an uncertified accessory.
+
+When the last pairing is removed, the board accepts a new one for 15 minutes, but only over the Wi-Fi it is on. Pairing over Bluetooth, as for another Wi-Fi, needs a power cycle.
+
+The USB port is a console. To join Wi-Fi without BLE commissioning:
 
 ```
 matter esp wifi connect <ssid> <psk>
 ```
 
 A controller that pairs over IP only (such as the Go controller) needs the board on Wi-Fi first: use this command, or pair with Google or Apple Home and open a pairing window for the controller there.
+
+## Install in the drive
+
+1. Switch off the drive, plug in the board, switch on the drive.
+2. Start the bus scan (registration of the device) as described in the manual of the drive.
+3. Check that Matter shows the real position of the door.
+4. Keep the door in sight for the first movements.
+
+The firmware contains assumptions about the drive. Measure them, correct the constants, then run `make fuzz`:
+
+| Measure | Constant |
+|---|---|
+| Interval of the status reports while the door moves | `kRecentMs` (must be longer) |
+| Stop until the door is reported as standing | `kRunDownMs` (just above it) |
+| Open/close until the movement is reported | `kDoorStartMs` (must be longer) |
+| Fastest travel, as a share of the whole way per ms | `kFastestDoorPerMs` |
+| Lamp key until the light is reported | `kLampReportMs` (must be longer) |
+| Longest silence on the bus in standby | `kBusSilenceMs` (must be longer) |
+| Does the drive keep getting replies during an upload? | `kSectorPauseMs` in `main/ota.cpp` |
+
+The others are in `components/core/src/hoermann.cpp`. In the log, `hcp:` shows when the bus comes up or goes down, with counters of good and rejected frames and UART errors.
 
 ## Update over Wi-Fi
 
@@ -61,7 +94,9 @@ This takes roughly a minute. There is no password; the board checks the signatur
 After the restart, the new firmware is on trial. It stays once Matter has started and Wi-Fi, the bus to the drive and the update server have been up for a minute without a break. If that minute has not begun within 5 minutes or is interrupted after that, or if the firmware crashes, hangs or loses power during the trial, the board goes back to the previous firmware. Pairing and Wi-Fi data are kept either way.
 
 - **Without a drive, the normal firmware goes back after 5 minutes**, because the bus is down. On the desk, install the `make fw-sim` image and run the simulator, or flash over USB: such an image is not on trial.
-- During the trial, the log (`ota:`) shows what is up (1) and what is missing (0), and then the result.
+- To go from the test firmware to the normal one on the desk, use `idf.py -B build -p <port> flash` without `erase-flash`. Pairing is kept.
+- During the trial, the log (`ota:`) shows what is up (1) and what is missing (0), and then the result. Read it with `idf.py -B build -p <port> monitor --no-reset`: without `--no-reset`, the monitor restarts the board, and that ends the trial.
+- **Did the update stay?** About 7 minutes after the upload, read the software version over Matter (`SoftwareVersionString`), for example with the Go controller. It is the git version of the build, with `-sim` for the test firmware.
 
 ## Factory reset
 
@@ -77,4 +112,4 @@ Flash the `make fw-sim` build (as above, with `-B build-sim`), close the monitor
 uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem…
 ```
 
-It takes `remote open|close|stop`, `light`, `quiet <seconds>` and `q`. This firmware does not use RS485, so it does not work in the drive.
+It takes `remote open|close|stop`, `light`, `quiet <seconds>` and `q`. This firmware does not use RS485, so it does not work in the drive. The simulator also shows the log of the firmware, and reconnects when the board restarts.

@@ -105,6 +105,20 @@ static void malformed_ignored() {
     CHECK(send(e, frame({2, 0x10, 0x9D, 0x39, 0x00, 0x02, 0x04, 0, 0, 0, 0})).empty());  // past block end
 }
 
+static void frames_counted() {
+    hcp::Engine e;
+    send(e, readWrite(2, 8, {0, 0}));
+    send(e, statusFrame(0, 0, 0x4000));
+    CHECK(e.status().frames == 2 && e.status().goodFrames == 2);
+    Bytes damaged = readWrite(2, 8, {0, 0});
+    damaged.back() ^= 1;
+    send(e, damaged);
+    send(e, readWrite(3, 8, {0, 0}));    // other address
+    send(e, frame({2, 0x17}));           // too short
+    send(e, {});
+    CHECK(e.status().frames == 6 && e.status().goodFrames == 2);
+}
+
 static void bus_scan_reply() {
     hcp::Engine e;
     CHECK(regs(send(e, readWrite(2, 5, {0x1234, 0, 0}))) == (Regs{0x1200, 0x3405, 0x0430, 0x10FF, 0xA845}));
@@ -1248,6 +1262,7 @@ int main() {
     bad_crc_ignored();
     other_address_ignored();
     malformed_ignored();
+    frames_counted();
     bus_scan_reply();
     empty_poll_reply();
     broadcast_updates_status_no_reply();

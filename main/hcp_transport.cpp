@@ -20,6 +20,7 @@
 
 hcp::Engine hcp_detail::engine;
 std::mutex hcp_detail::mutex;
+std::atomic<uint32_t> hcp_uart_errors{0};
 
 #if CONFIG_HCP_TRANSPORT_CONSOLE
 
@@ -75,6 +76,7 @@ static void uart_task(void *)
         uart_event_t event;
         xQueueReceive(events, &event, portMAX_DELAY);
         if (event.type != UART_DATA) { // overflow, buffer full, break, parity or framing error
+            ++hcp_uart_errors;
             uart_flush_input(kUart);
             continue;
         }

@@ -22,7 +22,7 @@ fw: build/sdkconfig $(SECRETS)
 	idf.py -B build -D SDKCONFIG=$(CURDIR)/build/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults" build
 
 fw-sim: build-sim/sdkconfig $(SECRETS)
-	idf.py -B build-sim -D SDKCONFIG=$(CURDIR)/build-sim/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.sim" build
+	idf.py -B build-sim -D PROJECT_VER=$$(git describe --always --tags --dirty)-sim -D SDKCONFIG=$(CURDIR)/build-sim/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.sim" build
 
 # IDF ignores changed defaults once an sdkconfig exists, so drop it and let idf.py regenerate it.
 build/sdkconfig: sdkconfig.defaults

@@ -1,6 +1,7 @@
 #include "ota.h"
 
 #include <atomic>
+#include <cinttypes>
 #include <optional>
 
 #include <driver/gpio.h>
@@ -43,10 +44,29 @@ static bool door_busy()
     return with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return limit.blocks(engine.doorBusy(now_ms), now_ms); });
 }
 
-static ota::Verdict trial_verdict(uint32_t now_ms)
+// Logs when the bus comes up or goes down, and every minute while it is down.
+static bool check_bus(uint32_t now_ms)
+{
+    static bool logged_up = false;
+    static uint32_t logged_ms = 0;
+    bool up;
+    const hcp::Status status = with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
+        up = engine.busAlive(now_ms);
+        return engine.status();
+    });
+    if (up != logged_up || (!up && now_ms - logged_ms >= 60000)) {
+        logged_up = up;
+        logged_ms = now_ms;
+        ESP_LOG_LEVEL(up ? ESP_LOG_INFO : ESP_LOG_WARN, "hcp",
+                      "bus %s, since boot: %" PRIu32 " good frames, %" PRIu32 " rejected, %" PRIu32 " UART errors",
+                      up ? "up" : "down", status.goodFrames, status.frames - status.goodFrames, hcp_uart_errors.load());
+    }
+    return up;
+}
+
+static ota::Verdict trial_verdict(bool bus_up, uint32_t now_ms)
 {
     static ota::Trial trial;
-    const bool bus_up = with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return engine.busAlive(now_ms); });
     // Without the server, only USB could replace the image.
     const bool healthy = wifi_up && matter_ready && bus_up && server_up;
     static uint32_t logged_ms = 0;
@@ -78,7 +98,7 @@ static void roll_back()
     esp_restart();
 }
 
-// Everything that restarts the board, and the trial of a new image.
+// Everything that restarts the board, the trial of a new image, and the log of the bus.
 static void supervisor_task(void *)
 {
     HoldButton button;
@@ -92,7 +112,8 @@ static void supervisor_task(void *)
             reset_requested = true;
         }
         const bool busy = door_busy(); // every time, for its limit
-        const ota::Verdict verdict = on_trial ? trial_verdict(now_ms) : ota::Verdict::Wait;
+        const bool bus_up = check_bus(now_ms);
+        const ota::Verdict verdict = on_trial ? trial_verdict(bus_up, now_ms) : ota::Verdict::Wait;
         if (!reset_requested && !update_ready && verdict == ota::Verdict::Wait) {
             continue;
         }

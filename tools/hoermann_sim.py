@@ -9,6 +9,7 @@ Needs Python >= 3.10.
 """
 import argparse
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ START_DELAY_S = 0.2
 HELP = "commands: remote open|close|stop, light, quiet <seconds>, q"
 
 OPENING, CLOSING, OPEN, CLOSED, STOPPED = 0x01, 0x02, 0x20, 0x40, 0x00
+LOG = re.compile(r"[EWI] \(\d+\) (ota|hcp|app): .*")  # our tags; Matter logs far too much
 NAMES = {OPENING: "opening", CLOSING: "closing", OPEN: "open", CLOSED: "closed", STOPPED: "stopped"}
 
 
@@ -52,20 +54,42 @@ class HostTransport:
         self.process.stdout.close()
 
 
+def show_log(line):
+    """Prints a log line of the device. It may start within another one: Matter prints in parts."""
+    if match := LOG.search(line):
+        print(match[0].rstrip(), flush=True)
+
+
 class SerialTransport:
-    """The console of the board."""
+    """The console of the board. When the board restarts, the port vanishes for a moment."""
 
     def __init__(self, port):
         import serial  # only needed with --serial
 
         self.port = serial.Serial(port, 115200, timeout=REPLY_TIMEOUT_S)
+        self.rest = b""  # start of a line that was not complete yet
 
     def send(self, line):
-        self.port.reset_input_buffer()  # drop late replies and old log output
-        self.port.write((line + "\n").encode())
+        try:
+            if not self.port.is_open:
+                self.port.open()
+            # What came since the last reply: log lines, and late replies, which are dropped.
+            *lines, self.rest = (self.rest + self.port.read(self.port.in_waiting)).split(b"\n")
+            for old in lines:
+                show_log(old.decode(errors="replace"))
+            self.port.write((line + "\n").encode())
+        except OSError:  # also the base of SerialException
+            self.port.close()  # the next send() tries to open it again
 
     def readline(self):
-        return self.port.readline().decode(errors="replace")  # "" on timeout
+        """Returns "" on timeout and without a port."""
+        try:
+            line = self.rest + self.port.readline() if self.port.is_open else b""
+        except OSError:
+            self.port.close()
+            line = b""
+        self.rest = b""
+        return line.decode(errors="replace")
 
     def close(self):
         self.port.close()
@@ -81,6 +105,7 @@ def exchange(link, line, prefix):
             break
         if reply.startswith(prefix):
             return reply[len(prefix):].strip()
+        show_log(reply)
     return None
 
 

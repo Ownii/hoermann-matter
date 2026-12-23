@@ -1,6 +1,7 @@
 // Connects the HCP engine to the drive: RS485, or the USB console with CONFIG_HCP_TRANSPORT_CONSOLE.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -9,6 +10,9 @@
 #include "core/hoermann.h"
 
 void hcp_transport_start();
+
+// Overflows, breaks, parity and framing errors on RS485.
+extern std::atomic<uint32_t> hcp_uart_errors;
 
 namespace hcp_detail {
 extern hcp::Engine engine;

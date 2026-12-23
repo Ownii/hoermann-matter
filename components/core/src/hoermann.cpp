@@ -71,6 +71,7 @@ uint16_t crc16(const uint8_t* data, size_t len) {
 }
 
 std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint32_t nowMs) {
+    ++status_.frames;
     if (len < 4) return {};
     const uint8_t address = frame[0];
     const uint8_t function = frame[1];
@@ -92,6 +93,7 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
             }
         }
         status_.lastFrameMs = nowMs;
+        ++status_.goodFrames;
         if (address == kBroadcast) return {};
 
         std::vector<uint8_t> reply;
@@ -131,6 +133,7 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
             readRegs[1] |= (value & 0x00FF) << 8;
         }
         status_.lastFrameMs = nowMs;
+        ++status_.goodFrames;
         if (address == kBroadcast) return {};
 
         std::vector<uint8_t> reply;

@@ -1,10 +1,14 @@
 """End-to-end: simulated drive <-> HCP engine in the host binary."""
+import contextlib
+import io
 import sys
 import time
+import types
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
-from hoermann_sim import OPEN, STOPPED, Drive, HostTransport, Master, exchange
+from hoermann_sim import OPEN, STOPPED, Drive, HostTransport, Master, SerialTransport, exchange
 
 HOST = sys.argv[1]
 
@@ -20,6 +24,77 @@ class CannedLink:
 
     def readline(self):
         return self.lines.pop(0) if self.lines else ""
+
+
+class FakePort:
+    """A pyserial port whose board answers every line with `answer`. `gone`: failed calls until it is back."""
+
+    def __init__(self, *_, **__):
+        self.is_open, self.gone, self.data, self.answer = True, 0, b"", b"HCP> 0a0b\r\n"
+
+    def check(self):
+        if self.gone:
+            self.gone -= 1
+            raise OSError("Device not configured")  # SerialException is an OSError
+
+    def open(self):
+        self.check()
+        self.is_open = True
+
+    def close(self):
+        self.is_open = False
+
+    @property
+    def in_waiting(self):
+        self.check()
+        return len(self.data)
+
+    def read(self, size):
+        data, self.data = self.data[:size], self.data[size:]
+        return data
+
+    def readline(self):
+        self.check()
+        return self.read(self.data.find(b"\n") + 1 or len(self.data))
+
+    def write(self, data):
+        self.check()
+        self.data += data + self.answer
+
+
+class SerialConsole(unittest.TestCase):
+    def setUp(self):
+        with mock.patch.dict(sys.modules, serial=types.SimpleNamespace(Serial=FakePort)):
+            self.link = SerialTransport("port")
+        self.port = self.link.port
+
+    def ask(self):
+        """Returns the reply and what was printed."""
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            reply = exchange(self.link, "hcp 00", "HCP> ")
+        return reply, printed.getvalue()
+
+    def test_device_log_is_shown(self):
+        self.port.data = b"I (5) ota: before\r\nI (6) chip[DL]: noise\r\nHCP> 0102\r\nW (7) ota: cut "
+        self.port.answer = b"off\r\nE (8) chip[DL]: I (9) hcp: within\r\nHCP> 0a0b\r\n"
+        self.port.write = lambda data: FakePort.write(self.port, b"")  # no echo within the cut line
+        self.assertEqual(self.ask(), ("0a0b", "I (5) ota: before\nW (7) ota: cut off\nI (9) hcp: within\n"))
+
+    def test_reconnects(self):
+        self.assertEqual(self.ask()[0], "0a0b")
+        self.port.gone = 3
+        for _ in range(3):
+            self.assertIsNone(self.ask()[0])
+        self.assertFalse(self.port.is_open)
+        self.assertEqual(self.ask()[0], "0a0b")
+
+    def test_port_vanishes_while_waiting_for_the_reply(self):
+        def write(_):
+            self.port.gone = 1
+        self.port.write = write
+        self.assertIsNone(self.ask()[0])
+        del self.port.write
+        self.assertEqual(self.ask()[0], "0a0b")
 
 
 class SimE2E(unittest.TestCase):

@@ -1,5 +1,7 @@
 # Matter-Firmware TyNet RS485 Bridge - Implementation Plan
 
+> Details changed during implementation. Where this plan and the code differ, the code is right.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** ESP-IDF/esp-matter firmware for the TyNet ESP32-S3 board: Hörmann series-4 drive (HCP over Modbus RTU) as Matter Window Covering + On/Off Light, signed HTTP OTA with rollback, testable without the motor.

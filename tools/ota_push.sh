@@ -11,6 +11,6 @@ if [ ! -f "$image" ]; then
     echo "$image not found: run make fw first" >&2
     exit 1
 fi
-# Expect: the board can refuse before the image is sent.
-curl --fail-with-body --connect-timeout 10 --max-time 600 -H "Expect: 100-continue" \
+# Expect: the board can refuse before the image is sent. The board itself gives up after 600 s.
+curl --fail-with-body --connect-timeout 10 --max-time 630 -H "Expect: 100-continue" \
     --data-binary @"$image" "http://$1/ota"

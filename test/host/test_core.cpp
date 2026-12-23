@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/door_mapping.h"
+#include "core/busy_limit.h"
 #include "core/health_gate.h"
 #include "core/hoermann.h"
 #include "core/hold_button.h"
@@ -1175,14 +1176,59 @@ static void target_hold_survives_clock_wrap() {
     CHECK(door::diff(s, last, 3000).target == 10000);
 }
 
-static void health_gate() {
-    using ota::Verdict;
-    CHECK(ota::evaluate(true, true, true, true, 10000) == Verdict::MarkValid);
-    for (int missing = 0; missing < 4; ++missing) {
-        const auto up = [&](int i) { return i != missing; };
-        CHECK(ota::evaluate(up(0), up(1), up(2), up(3), 299000) == Verdict::Wait);
-        CHECK(ota::evaluate(up(0), up(1), up(2), up(3), 300000) == Verdict::Rollback);
+static void busy_limit_ends_after_5_min_without_a_break() {
+    BusyLimit limit;
+    CHECK(!limit.blocks(false, 1000));
+    CHECK(limit.blocks(true, 1100));
+    CHECK(limit.blocks(true, 300900));
+    CHECK(!limit.blocks(true, 301000));
+    CHECK(!limit.blocks(true, 1000));  // stays so when the clock wraps
+    CHECK(!limit.blocks(false, 1100));
+    CHECK(limit.blocks(true, 1200));  // a break starts it again
+}
+
+static void busy_limit_restarts_with_each_break() {
+    BusyLimit limit;
+    limit.blocks(false, 0);
+    CHECK(limit.blocks(true, 299000));
+    CHECK(!limit.blocks(false, 299100));
+    CHECK(limit.blocks(true, 598000));
+}
+
+// Runs a trial that starts at startMs. healthy(t) is asked every 100 ms, t = time since the start.
+// Returns the time of the verdict, 0 if none within 10 min.
+template <class F>
+static uint32_t runTrial(uint32_t startMs, ota::Verdict expected, F healthy) {
+    ota::Trial trial(startMs);
+    for (uint32_t t = 100; t < 600000; t += 100) {
+        const ota::Verdict verdict = trial.update(healthy(t), startMs + t);
+        if (verdict == ota::Verdict::Wait) continue;
+        CHECK(verdict == expected);
+        return t;
     }
+    return 0;
+}
+
+static void trial_verdicts() {
+    using ota::Verdict;
+    for (uint32_t start : {0u, 0u - 30000u, 0u - 200000u, 0u - 310000u}) {  // the clock wraps on the way
+        CHECK(runTrial(start, Verdict::MarkValid, [](uint32_t t) { return t >= 10000; }) == 70000);
+        CHECK(runTrial(start, Verdict::Rollback, [](uint32_t) { return false; }) == 300000);
+        // An interruption starts the 60 s again.
+        CHECK(runTrial(start, Verdict::MarkValid, [](uint32_t t) { return t >= 10000 && t != 60000; }) == 120100);
+        // Healthy at the limit: may finish, but not after another interruption.
+        CHECK(runTrial(start, Verdict::MarkValid, [](uint32_t t) { return t >= 299900; }) == 359900);
+        CHECK(runTrial(start, Verdict::Rollback, [](uint32_t t) { return t >= 299900 && t != 320000; }) == 320000);
+        CHECK(runTrial(start, Verdict::Rollback, [](uint32_t t) { return t > 300000; }) == 300000);
+    }
+}
+
+// The rollback may have to wait for the door.
+static void trial_rollback_is_final() {
+    ota::Trial trial(0);
+    CHECK(trial.update(false, 300000) == ota::Verdict::Rollback);
+    CHECK(trial.update(true, 300100) == ota::Verdict::Rollback);
+    CHECK(trial.update(true, 400000) == ota::Verdict::Rollback);
 }
 
 int main() {
@@ -1267,7 +1313,10 @@ int main() {
     light_hold_ends_with_confirmation();
     moving_door_reports_engine_target();
     target_hold_survives_clock_wrap();
-    health_gate();
+    busy_limit_ends_after_5_min_without_a_break();
+    busy_limit_restarts_with_each_break();
+    trial_verdicts();
+    trial_rollback_is_final();
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

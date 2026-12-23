@@ -60,12 +60,13 @@ This takes roughly a minute. There is no password; the board checks the signatur
 
 | Answer | Meaning |
 |---|---|
-| `200` | Installed. The board restarts as soon as the door stands (after 5 minutes at the latest). |
+| `200` | Installed. The board restarts as soon as the door stands (if it reports a movement for 5 minutes without a break, it no longer waits). |
 | `409` | Not now: the door moves or has just got a command, the running firmware is still on trial, or an installed update waits for its restart. The text says which. |
+| `408` | The upload took longer than 10 minutes. |
 | `413` | `Content-Length` is missing, or the file is larger than the slot (1.9 MB). |
 | `400` | Upload incomplete, not a firmware image, damaged, or not signed with the key of this board. |
 
-After the restart, the new firmware is on trial. It stays once Wi-Fi, Matter, the bus to the drive and the update server all run. If that takes more than 5 minutes, or if it crashes, hangs or loses power before that, the board goes back to the previous firmware. Pairing and Wi-Fi data are kept either way.
+After the restart, the new firmware is on trial. It stays once Wi-Fi, Matter, the bus to the drive and the update server have all run for a minute without a break. If that minute has not begun within 5 minutes or is interrupted after that, or if the firmware crashes, hangs or loses power during the trial, the board goes back to the previous firmware. Pairing and Wi-Fi data are kept either way.
 
 - **Without a drive, the normal firmware goes back after 5 minutes**, because the bus is down. On the desk, install the `make fw-sim` image and run the simulator, or flash over USB: such an image is not on trial.
 - The `fw-sim` image does not work in the drive. If you install it there by mistake, it goes back by itself.
@@ -74,6 +75,8 @@ After the restart, the new firmware is on trial. It stays once Wi-Fi, Matter, th
 ## Factory reset
 
 Hold BOOT for 10 seconds while the board runs. This deletes pairing and Wi-Fi data and restarts the board; the firmware stays. If the door moves, the reset waits until it stands.
+
+A new firmware on trial does not survive this: the board also goes back to the previous firmware. If an installed update still waits for its restart, the reset starts it. Then pair the board within 5 minutes, or it goes back too, because Wi-Fi is missing.
 
 ## Test without a drive
 

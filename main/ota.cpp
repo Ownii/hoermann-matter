@@ -1,6 +1,7 @@
 #include "ota.h"
 
 #include <atomic>
+#include <optional>
 
 #include <driver/gpio.h>
 #include <esp_err.h>
@@ -12,6 +13,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "core/busy_limit.h"
 #include "core/health_gate.h"
 #include "core/hold_button.h"
 #include "hcp_transport.h"
@@ -20,10 +22,10 @@ static constexpr char TAG[] = "ota";
 
 static constexpr gpio_num_t kBootButton = GPIO_NUM_0;
 static constexpr uint32_t kBusTimeoutMs = 10000;
-// No door moves for that long. If the drive still reports it, do not wait for ever: the board would
-// never leave the old or the broken firmware. At worst, a partial target or a stop is lost and the
-// drive runs to its end stop.
-static constexpr uint32_t kMaxDoorWaitMs = 300000;
+static constexpr uint32_t kRetryMs = 10000; // after a restart or a flash write that did not work
+// A client that sends very slowly must not block the server for ever. --max-time in
+// tools/ota_push.sh is a bit longer, so that the answer arrives.
+static constexpr int64_t kMaxUploadUs = 600 * 1000000LL;
 // Each flash sector stalls both cores for about 50 ms, and replies to the drive are late. The pause
 // lets the drive get proper replies in between. Assumption about the drive - measure and adjust.
 static constexpr uint32_t kSectorPauseMs = 100;
@@ -35,24 +37,51 @@ static std::atomic<bool> server_up{false};
 static std::atomic<bool> on_trial{false};      // new image, not yet marked valid
 static std::atomic<bool> update_ready{false};  // the next restart boots the uploaded image
 
+// At the limit, a partial target or a stop may get lost, and the drive runs to its end stop.
 static bool door_busy()
 {
-    return with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return engine.doorBusy(now_ms); });
+    static BusyLimit limit; // guarded by with_hcp()
+    return with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return limit.blocks(engine.doorBusy(now_ms), now_ms); });
 }
 
 static ota::Verdict trial_verdict(uint32_t now_ms)
 {
+    static ota::Trial trial(0); // began with the boot
     const bool bus_up = with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
         return engine.status().valid && now_ms - engine.status().lastFrameMs < kBusTimeoutMs;
     });
-    const ota::Verdict verdict = ota::evaluate(wifi_up, matter_up, bus_up, server_up, now_ms);
+    // Without the server, only USB could replace the image.
+    const bool healthy = wifi_up && matter_up && bus_up && server_up;
     static uint32_t logged_ms = 0;
-    if (verdict != ota::Verdict::MarkValid && now_ms - logged_ms >= 10000) {
+    if (now_ms - logged_ms >= 10000) {
         logged_ms = now_ms;
         ESP_LOGW(TAG, "new firmware on trial: wifi %d, matter %d, bus %d, server %d", wifi_up.load(),
                  matter_up.load(), bus_up, server_up.load());
     }
-    return verdict;
+    return trial.update(healthy, now_ms);
+}
+
+static void keep_firmware()
+{
+    const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "cannot mark the new firmware as valid: %s", esp_err_to_name(err));
+        return;
+    }
+    on_trial = false;
+}
+
+static void roll_back()
+{
+    ESP_LOGE(TAG, "new firmware does not work, going back to the previous one");
+    const esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot(); // returns only on failure
+    if (err == ESP_ERR_OTA_ROLLBACK_FAILED && wifi_up && server_up) {
+        // On trial, it would refuse the upload that could replace it.
+        ESP_LOGE(TAG, "the previous firmware is damaged, keeping the new one: upload a working one");
+        keep_firmware();
+    } else {
+        ESP_LOGE(TAG, "rollback failed: %s", esp_err_to_name(err));
+    }
 }
 
 // Everything that restarts the board, and the trial of a new image. Not in the esp_timer task: a
@@ -61,7 +90,7 @@ static void supervisor_task(void *)
 {
     HoldButton button;
     bool reset_requested = false;
-    uint32_t waiting_since_ms = 0;
+    std::optional<uint32_t> attempt_ms;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(100));
         const uint32_t now_ms = esp_timer_get_time() / 1000; // since boot
@@ -69,34 +98,27 @@ static void supervisor_task(void *)
             ESP_LOGW(TAG, "BOOT button held: factory reset");
             reset_requested = true;
         }
+        const bool busy = door_busy(); // every time, for its limit
         const ota::Verdict verdict = on_trial ? trial_verdict(now_ms) : ota::Verdict::Wait;
         if (!reset_requested && !update_ready && verdict == ota::Verdict::Wait) {
-            waiting_since_ms = now_ms;
             continue;
         }
-        if (door_busy() && now_ms - waiting_since_ms < kMaxDoorWaitMs) {
+        if (busy || (attempt_ms && now_ms - *attempt_ms < kRetryMs)) {
             continue;
         }
 
+        attempt_ms = now_ms;
         if (reset_requested) {
             esp_matter::factory_reset(); // restarts from the Matter task
         } else if (update_ready) {
             ESP_LOGI(TAG, "restarting into the new firmware");
             esp_restart();
         } else if (verdict == ota::Verdict::MarkValid) {
-            const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
-            if (err == ESP_OK) {
-                ESP_LOGI(TAG, "new firmware works, keeping it");
-                on_trial = false;
-                continue;
-            }
-            ESP_LOGE(TAG, "cannot mark the new firmware as valid: %s", esp_err_to_name(err));
+            ESP_LOGI(TAG, "new firmware works, keeping it");
+            keep_firmware();
         } else {
-            ESP_LOGE(TAG, "new firmware does not work, going back to the previous one");
-            const esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
-            ESP_LOGE(TAG, "rollback failed: %s", esp_err_to_name(err)); // no intact previous image
+            roll_back();
         }
-        vTaskDelay(pdMS_TO_TICKS(10000)); // the restart is under way, or something failed: try again later
     }
 }
 
@@ -137,10 +159,14 @@ static Answer receive_image(httpd_req_t *req, esp_ota_handle_t ota)
 {
     char buffer[1024];
     size_t received = 0;
+    const int64_t until_us = esp_timer_get_time() + kMaxUploadUs;
     while (received < req->content_len) {
         const int len = httpd_req_recv(req, buffer, sizeof(buffer));
         if (len <= 0) { // timeout or disconnect
             return {"400 Bad Request", "upload incomplete"};
+        }
+        if (esp_timer_get_time() >= until_us) {
+            return {"408 Request Timeout", "aborted, the upload took longer than 10 minutes"};
         }
         if (door_busy()) {
             return {"409 Conflict", "aborted, the door started to move: try again when it stands"};
@@ -163,7 +189,7 @@ static Answer install(httpd_req_t *req)
         return {"409 Conflict", "an update is already installed, the board restarts as soon as the door stands"};
     }
     if (on_trial) { // esp_ota_begin() would refuse as well
-        return {"409 Conflict", "the running firmware is still on trial: try again in 5 minutes"};
+        return {"409 Conflict", "the running firmware is still on trial: try again in a few minutes"};
     }
     if (door_busy()) {
         return {"409 Conflict", "the door is moving: try again when it stands"};

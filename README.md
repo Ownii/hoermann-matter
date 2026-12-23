@@ -53,7 +53,7 @@ An unpaired board accepts pairing only for 15 minutes after power-on.
 
 - **Google Home:** Google only pairs uncertified devices that are registered in your own account. Everybody who uses this firmware has to do this once, before pairing:
   1. Open the [Google Home Developer Console](https://console.home.google.com) with the account of your Google Home app and create a project.
-  2. *Add Matter integration*: product name `RS485 Hörmann Garagentor`, device type *Window Covering*, vendor ID `0xFFF1` (a test ID, not an Alliance-issued one), product ID `0x8000`. *Save & continue*.
+  2. *Add Matter integration*: product name `RS485 Hörmann Garagentor`, device type *Window Covering* (*Blinds*, in German *Jalousien*), vendor ID `0xFFF1` (a test ID, not an Alliance-issued one), product ID `0x8000`. *Save & continue*.
   3. If you already have an integration with these IDs, use that one: each combination may only exist once.
 
   You also need a Google hub (for example a Nest Hub) in the same home.

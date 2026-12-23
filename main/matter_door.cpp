@@ -14,12 +14,24 @@ using namespace chip::app::Clusters;
 namespace Cover = WindowCovering::Attributes;
 
 static constexpr chip::System::Clock::Milliseconds32 kReportInterval(100);
+// Google Home sends a target for every step while a slider is dragged, up to 0.7 s apart. Following
+// each of them would stop and reverse the door several times a second.
+static constexpr chip::System::Clock::Milliseconds32 kSettleTime(1000);
 
 // Everything here runs with the CHIP stack locked, which guards these. with_hcp() is only taken
 // inside that lock, never the other way round.
 static uint16_t cover_id = chip::kInvalidEndpointId;
 static uint16_t light_id = chip::kInvalidEndpointId;
 static door::Reported reported;
+static uint16_t wanted_100ths; // last target from a controller
+
+static void move_to_wanted(chip::System::Layer *, void *)
+{
+    with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
+        door::noteControllerTarget(reported, wanted_100ths, now_ms);
+        engine.setPosition(door::percentOpen(wanted_100ths), now_ms);
+    });
+}
 
 // The SDK calls these for commands only, not for attribute changes.
 class DoorDelegate : public WindowCovering::Delegate {
@@ -28,15 +40,23 @@ class DoorDelegate : public WindowCovering::Delegate {
         chip::app::DataModel::Nullable<uint16_t> target; // set by the SDK just before
         Cover::TargetPositionLiftPercent100ths::Get(cover_id, target);
         VerifyOrReturnError(!target.IsNull(), CHIP_ERROR_INCORRECT_STATE);
-        with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
-            door::noteControllerTarget(reported, target.Value(), now_ms);
-            engine.setPosition(door::percentOpen(target.Value()), now_ms);
+        wanted_100ths = target.Value();
+        chip::System::Layer &layer = chip::DeviceLayer::SystemLayer();
+        if (wanted_100ths == WC_PERCENT100THS_MIN_OPEN ||
+            wanted_100ths == WC_PERCENT100THS_MAX_CLOSED) {
+            layer.CancelTimer(move_to_wanted, nullptr);
+            move_to_wanted(nullptr, nullptr);
+            return CHIP_NO_ERROR;
+        }
+        with_hcp([](hcp::Engine &, uint32_t now_ms) {
+            door::noteControllerTarget(reported, wanted_100ths, now_ms);
         });
-        return CHIP_NO_ERROR;
+        return layer.StartTimer(kSettleTime, move_to_wanted, nullptr); // restarts a running timer
     }
 
     CHIP_ERROR HandleStopMotion() override
     {
+        chip::DeviceLayer::SystemLayer().CancelTimer(move_to_wanted, nullptr);
         with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
             engine.stop(now_ms);
             // The SDK sets the target to the current position after this.

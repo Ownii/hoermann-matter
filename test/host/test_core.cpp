@@ -651,6 +651,25 @@ static void changed_mind_twice_while_running_down() {
     });
 }
 
+// The door already started for the first key when the second one was sent, but had not reported it.
+static void changed_mind_twice_before_start_is_reported() {
+    timed([](Rig& r) {
+        r.bc(85, kStopped, 0);
+        r.close(10);
+        CHECK(r.key(20) == kCloseKey);
+        r.open(200);
+        CHECK(r.key(210) == kOpenKey);
+        r.bc(84, kClosing, 330);
+        r.go(28, 350);
+        CHECK(r.key(360) == kCloseKey);
+        r.bc(83.5, kClosing, 480);
+        r.bc(83, kStopped, 700);
+        r.bc(82, kClosing, 1200);
+        r.bc(28, kClosing, 8000);
+        CHECK(r.key(8050) == kImpulse);
+    });
+}
+
 // The door passes the new target before it stands, but the key for it is already sent.
 static void target_within_run_down() {
     timed([](Rig& r) {
@@ -708,6 +727,73 @@ static void no_stop_right_before_end_stop() {
         r.bc(98.5, kOpening, 0);
         r.stop(10);
         CHECK(r.key(50) == 0);
+    });
+}
+
+// The older the report, the further the door may have come.
+static void end_zone_grows_with_age_of_report() {
+    timed([](Rig& r) {
+        r.bc(3, kClosing, 0);
+        r.stop(890);
+        CHECK(r.key(900) == 0);
+    });
+    timed([](Rig& r) {
+        r.bc(9, kClosing, 0);
+        r.stop(890);
+        CHECK(r.key(900) == 0);
+        r.bc(6, kClosing, 1000);
+        CHECK(r.key(1050) == kImpulse);  // a fresher report shows that there is room
+    });
+    timed([](Rig& r) {
+        r.bc(91, kOpening, 0);
+        r.stop(890);
+        CHECK(r.key(900) == 0);
+    });
+}
+
+// Polls missing: the stop must not expire while the door is known to move.
+static void stop_stays_armed_while_door_moves() {
+    timed([](Rig& r) {
+        r.bc(30, kOpening, 0);
+        r.stop(10);
+        r.bc(35, kOpening, 900);
+        r.bc(40, kOpening, 1800);
+        r.bc(45, kOpening, 2700);
+        CHECK(r.key(2750) == kImpulse);
+    });
+}
+
+// After a reversal the door may stand at the other end stop, not the one it was reported to approach.
+static void end_zone_covers_unreported_reversal() {
+    timed([](Rig& r) {
+        r.bc(99.5f, kClosing, 0);
+        r.open(180);
+        CHECK(r.key(210) == kOpenKey);
+        r.stop(370);
+        CHECK(r.key(430) == 0);  // may be open by now
+        r.bc(100, kIsOpen, 490);
+        CHECK(r.key(540) == 0);
+    });
+    timed([](Rig& r) {  // it did not reverse: stop as soon as that is clear
+        r.bc(99.5f, kClosing, 0);
+        r.open(180);
+        CHECK(r.key(210) == kOpenKey);
+        r.stop(370);
+        r.bc(94, kClosing, 800);
+        CHECK(r.key(850) == kImpulse);
+    });
+}
+
+// A target is kept as well while the door moves towards it.
+static void target_stays_while_door_moves_towards_it() {
+    timed([](Rig& r) {
+        r.bc(10, kOpening, 0);
+        r.go(57, 10);
+        r.bc(20, kOpening, 900);
+        r.bc(30, kOpening, 1900);
+        r.bc(45, kOpening, 2900);
+        r.bc(57, kOpening, 3800);
+        CHECK(r.key(3850) == kImpulse);
     });
 }
 
@@ -783,6 +869,73 @@ static void stop_during_reversal() {
         r.bc(58, kStopped, 1300);
         r.bc(57, kClosing, 3000);  // wall button
         CHECK(r.key(3050) == 0);
+    });
+}
+
+// The drive reverses without ever reporting "stopped".
+static void one_impulse_when_reversal_is_reported_late() {
+    timed([](Rig& r) {
+        r.bc(40, kOpening, 0);
+        r.close(10);
+        CHECK(r.key(20) == kCloseKey);
+        r.bc(42, kOpening, 200);
+        r.stop(300);
+        CHECK(r.key(310) == kImpulse);
+        r.bc(41.5, kClosing, 440);
+        CHECK(r.key(450) == 0);
+        r.bc(41, kStopped, 700);
+        r.bc(40, kClosing, 1500);  // wall button
+        CHECK(r.key(1550) == 0);
+    });
+    timed([](Rig& r) {  // the impulse comes from a reached target
+        r.bc(40, kOpening, 0);
+        r.close(10);
+        CHECK(r.key(20) == kCloseKey);
+        r.go(45, 140);
+        r.bc(45, kOpening, 200);
+        CHECK(r.key(210) == kImpulse);
+        r.bc(44.5, kClosing, 440);
+        CHECK(r.key(450) == 0);
+    });
+    timed([](Rig& r) {  // the impulse had no effect
+        r.bc(40, kOpening, 0);
+        r.close(10);
+        CHECK(r.key(20) == kCloseKey);
+        r.stop(200);
+        CHECK(r.key(210) == kImpulse);
+        r.bc(38, kClosing, 440);
+        CHECK(r.key(450) == 0);
+        r.bc(20, kClosing, 2300);
+        CHECK(r.key(2350) == kImpulse);
+    });
+    timed([](Rig& r) {  // next target during the run-down in the new direction
+        r.bc(40, kOpening, 0);
+        r.close(10);
+        CHECK(r.key(20) == kCloseKey);
+        r.stop(200);
+        CHECK(r.key(210) == kImpulse);
+        r.bc(39, kClosing, 440);
+        r.go(20, 450);
+        CHECK(r.key(460) == kCloseKey);
+        r.bc(38.5, kClosing, 590);
+        r.bc(38, kStopped, 700);
+        r.bc(37, kClosing, 1000);
+        r.bc(20, kClosing, 3000);
+        CHECK(r.key(3050) == kImpulse);
+    });
+}
+
+// A drive that stops and reverses between two reports: the new direction shows that the impulse is done.
+static void target_soon_after_unreported_stop() {
+    timed([](Rig& r) {
+        r.bc(60, kClosing, 0);
+        r.stop(10);
+        CHECK(r.key(20) == kImpulse);
+        r.go(65, 200);
+        CHECK(r.key(210) == kOpenKey);
+        r.bc(61, kOpening, 440);
+        r.bc(65, kOpening, 900);
+        CHECK(r.key(950) == kImpulse);
     });
 }
 
@@ -1013,12 +1166,19 @@ int main() {
     target_right_after_stop();
     reversal_while_running_down();
     changed_mind_twice_while_running_down();
+    changed_mind_twice_before_start_is_reported();
     target_within_run_down();
     stop_needs_recent_movement_report();
     no_stop_right_before_end_stop();
+    end_zone_grows_with_age_of_report();
+    stop_stays_armed_while_door_moves();
+    end_zone_covers_unreported_reversal();
+    target_stays_while_door_moves_towards_it();
     second_stop_needs_newer_movement_report();
     stop_waits_for_late_start();
     stop_during_reversal();
+    one_impulse_when_reversal_is_reported_late();
+    target_soon_after_unreported_stop();
     open_during_closing();
     unfetched_target_expires_without_polls();
     target_given_up_when_door_is_reversed();

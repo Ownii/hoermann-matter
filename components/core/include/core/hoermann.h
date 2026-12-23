@@ -55,7 +55,8 @@ private:
     struct Halt {
         DoorState movement;
         uint32_t atMs;
-        bool byImpulse;  // else by the key for the other direction
+        bool byImpulse;       // else by the key for the other direction
+        bool reversalUnderWay;  // open/close was sent before the impulse, so another movement may follow
     };
     struct Intent {  // what the user wants from the door
         const Command* key = nullptr;  // open, close, impulse (stop) or none

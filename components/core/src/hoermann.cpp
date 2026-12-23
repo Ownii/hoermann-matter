@@ -29,7 +29,9 @@ constexpr uint32_t kKeyPressMs = 100;
 constexpr uint32_t kCommandTtlMs = 2000;
 constexpr uint32_t kDoorStartMs = 30000;  // generous: a drive may warn before it moves
 constexpr uint32_t kRecentMs = 1000;      // the drive reports every few 100 ms
-constexpr float kEndZone = 0.02f;         // travelled in about 200 ms
+constexpr float kEndZone = 0.02f;         // no stop this close to an end stop ...
+constexpr float kFastestDoorPerMs = 0.1f / 1000;  // ... plus what this door travels since the report.
+                                                  // Assumed: 10 s from end to end. Tune on the real drive.
 constexpr uint32_t kRunDownMs = 2000;     // still moving after that: the impulse had no effect
 
 constexpr Command kOpenKey{0x0210, 0x0110, 0x0000};
@@ -171,7 +173,15 @@ void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
 void Engine::onDoorState(DoorState state, uint32_t nowMs) {
     status_.state = state;
     status_.valid = true;
-    if (halt_ && state != halt_->movement) halt_.reset();
+    const bool halting = halt_ && state == halt_->movement;  // may still be the movement before the key
+    if (halt_ && !halting) {
+        // If the door reversed before the impulse took effect, the impulse ends the new movement.
+        if (halt_->reversalUnderWay && isMoving(state) && nowMs - halt_->atMs <= kRunDownMs) {
+            halt_ = {state, halt_->atMs, true, false};
+        } else {
+            halt_.reset();
+        }
+    }
 
     if (!isMoving(state)) {
         movingMs_.reset();
@@ -181,8 +191,8 @@ void Engine::onDoorState(DoorState state, uint32_t nowMs) {
     }
 
     movingMs_ = nowMs;
-    // During a halt this may still be the movement before it.
-    if (start_ && !halt_ && state == movement(start_->key)) {
+    if (door_.key == &kImpulseKey) door_.sinceMs = nowMs;  // still needed
+    if (start_ && !halting && state == movement(start_->key)) {
         start_.reset();
         door_.sinceMs = nowMs;
     }
@@ -191,7 +201,7 @@ void Engine::onDoorState(DoorState state, uint32_t nowMs) {
         const bool reached = state == DoorState::Opening ? status_.currentPosition >= door_.target
                                                          : status_.currentPosition <= door_.target;
         if (reached) return stop(nowMs);
-        if (door_.sent) door_.sinceMs = nowMs;
+        door_.sinceMs = nowMs;
     } else if (door_.sent && !start_ && (state == DoorState::Opening || state == DoorState::Closing)) {
         door_ = {};  // reversed by somebody else
     }
@@ -208,9 +218,11 @@ void Engine::expireDoor(uint32_t nowMs) {
 // run-down after the previous impulse.
 bool Engine::mayStop(uint32_t nowMs) const {
     if (!movingMs_ || nowMs - *movingMs_ > kRecentMs) return false;
-    // About to reach the end stop: it may stand there by now.
-    if (status_.state == DoorState::Opening && status_.currentPosition > 1 - kEndZone) return false;
-    if (status_.state == DoorState::Closing && status_.currentPosition < kEndZone) return false;
+    // Close to an end stop it may stand there by now. That includes the end a sent open/close leads to.
+    const float endZone = kEndZone + kFastestDoorPerMs * (nowMs - *movingMs_);
+    const auto towards = [&](DoorState m) { return status_.state == m || (start_ && movement(start_->key) == m); };
+    if (towards(DoorState::Opening) && status_.currentPosition > 1 - endZone) return false;
+    if (towards(DoorState::Closing) && status_.currentPosition < endZone) return false;
     if (!halt_ || !halt_->byImpulse) return true;
     return static_cast<int32_t>(*movingMs_ - halt_->atMs) > static_cast<int32_t>(kRunDownMs);
 }
@@ -245,7 +257,7 @@ void Engine::fillCommandRegs(uint16_t* readRegs, uint32_t nowMs) {
 
 void Engine::doorKeySent(uint32_t nowMs) {
     if (door_.key == &kImpulseKey) {
-        halt_ = {status_.state, nowMs, true};
+        halt_ = {status_.state, nowMs, true, start_.has_value()};
         // An open/close sent just before may still win over the impulse: stay ready for one more.
         if (start_ && !door_.sent) {
             door_.sent = true;
@@ -255,7 +267,13 @@ void Engine::doorKeySent(uint32_t nowMs) {
         }
         return;
     }
-    if (!halt_ && movingMs_ && status_.state != movement(door_.key)) halt_ = {status_.state, nowMs, false};
+    if (!halt_) {
+        if (movingMs_ && status_.state != movement(door_.key)) {
+            halt_ = {status_.state, nowMs, false, false};
+        } else if (start_ && start_->key != door_.key) {  // may have started without a report
+            halt_ = {movement(start_->key), nowMs, false, false};
+        }
+    }
     start_ = {door_.key, nowMs};
     door_.sent = true;
     door_.sinceMs = nowMs;

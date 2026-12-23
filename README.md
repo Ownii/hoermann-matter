@@ -1,14 +1,15 @@
 # hoermann-matter
 
-Minimal Matter firmware (esp-matter, Matter over Wi-Fi) for the TyNet RS485 bridge (ESP32-S3) in a Hörmann garage door drive.
+Minimal Matter firmware (esp-matter, Matter over Wi-Fi) for the TyNet RS485 bridge (ESP32-S3) in a Hörmann garage door drive (series 4).
+
+Private hobby project, not affiliated with Hörmann or TyNet, not certified, no warranty. It moves a real door: use it at your own risk and leave the safety devices of the drive active. Anyone who can control your smart home, including voice assistants and scenes such as "open all blinds", can open the garage.
 
 ## Setup
 
-Toolchain: ESP-IDF v6.0.2 in `/Library/Repos/esp` (target esp32s3). `espressif/esp_matter` 1.6.1~1 is fetched from the component registry on the first build. Activate in every new shell:
+Toolchain: [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v6.0.2/esp32s3/get-started/index.html) v6.0.2 for the esp32s3. `espressif/esp_matter` 1.6.1~1 is fetched from the component registry on the first build. Activate in every new shell:
 
 ```sh
-export IDF_TOOLS_PATH=/Library/Repos/esp/.espressif TMPDIR=/Library/Repos/temp IDF_CCACHE_ENABLE=1 CCACHE_DIR=/Library/Repos/esp/.ccache
-. /Library/Repos/esp/esp-idf/export.sh
+. <path to esp-idf>/export.sh
 ```
 
 Once per checkout, create the secrets (gitignored) or restore them from the backup:
@@ -18,6 +19,8 @@ tools/gen_secrets.sh
 ```
 
 `secrets/ota_signing_key.pem` signs the OTA images, `secrets/chip_project_config.h` holds the Matter setup code. **Back up `secrets/`:** a board only accepts OTA images signed with the key of its running firmware; without the key only flashing over USB is left.
+
+Everybody builds their own firmware. Do not share built images: the setup code can be read from the file, and a board with your image only accepts updates signed with your key.
 
 ## Build
 
@@ -48,7 +51,12 @@ Unplug and replug without BOOT, then `idf.py -B build -p /dev/cu.usbmodem* monit
 
 An unpaired board accepts pairing only for 15 minutes after power-on.
 
-- **Google Home:** first create a Matter integration named `RS485 Hörmann Garagentor` (device type Window Covering) with VID `0xFFF1` and PID `0x8000` in the Google Home Developer Console.
+- **Google Home:** Google only pairs uncertified devices that are registered in your own account. Everybody who uses this firmware has to do this once, before pairing:
+  1. Open the [Google Home Developer Console](https://console.home.google.com) with the account of your Google Home app and create a project.
+  2. *Add Matter integration*: product name `RS485 Hörmann Garagentor`, device type *Window Covering*, vendor ID `0xFFF1` (a test ID, not an Alliance-issued one), product ID `0x8000`. *Save & continue*.
+  3. If you already have an integration with these IDs, use that one: each combination may only exist once.
+
+  You also need a Google hub (for example a Nest Hub) in the same home.
 - **Apple Home:** accept the warning about an uncertified accessory.
 
 When the last pairing is removed, the board accepts a new one for 15 minutes, but only over the Wi-Fi it is on. Pairing over Bluetooth, as for another Wi-Fi, needs a power cycle.
@@ -59,7 +67,7 @@ The USB port is a console. To join Wi-Fi without BLE commissioning:
 matter esp wifi connect <ssid> <psk>
 ```
 
-A controller that pairs over IP only (such as the Go controller) needs the board on Wi-Fi first: use this command, or pair with Google or Apple Home and open a pairing window for the controller there.
+A controller that pairs over IP only needs the board on Wi-Fi first: use this command, or pair with Google or Apple Home and open a pairing window for the controller there.
 
 ## Install in the drive
 
@@ -96,7 +104,7 @@ After the restart, the new firmware is on trial. It stays once Matter has starte
 - **Without a drive, the normal firmware goes back after 5 minutes**, because the bus is down. On the desk, install the `make fw-sim` image and run the simulator, or flash over USB: such an image is not on trial.
 - To go from the test firmware to the normal one on the desk, use `idf.py -B build -p <port> flash` without `erase-flash`. Pairing is kept.
 - During the trial, the log (`ota:`) shows what is up (1) and what is missing (0), and then the result. Read it with `idf.py -B build -p <port> monitor --no-reset`: without `--no-reset`, the monitor restarts the board, and that ends the trial.
-- **Did the update stay?** About 7 minutes after the upload, read the software version over Matter (`SoftwareVersionString`), for example with the Go controller. It is the git version of the build, with `-sim` for the test firmware. Commit before `make fw`, otherwise the version stays the same.
+- **Did the update stay?** About 7 minutes after the upload, read the software version over Matter (`SoftwareVersionString`), for example with the device details of a Matter controller. It is the git version of the build, with `-sim` for the test firmware. Commit before `make fw`, otherwise the version stays the same.
 
 ## Factory reset
 

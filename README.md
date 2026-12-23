@@ -120,7 +120,7 @@ xtensa-esp32s3-elf-addr2line -pfiCe build/hoermann-matter.elf <addresses>
 
 ## Factory reset
 
-Hold BOOT for 10 seconds while the board runs. This deletes pairing and Wi-Fi data and restarts the board; the firmware stays. If the door moves, the reset waits until it stands.
+First remove the board in every app and controller, while it is still online: Google Home may refuse to remove it afterwards. Then hold BOOT for 10 seconds while the board runs. This deletes pairing and Wi-Fi data and restarts the board; the firmware stays. If the door moves, the reset waits until it stands.
 
 A new firmware on trial does not survive this: the board also goes back to the previous firmware. If an installed update still waits for its restart, the reset starts it. Then pair the board within 5 minutes, or it goes back too, because Wi-Fi is missing.
 

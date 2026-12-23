@@ -68,7 +68,7 @@ A controller that pairs over IP only (such as the Go controller) needs the board
 3. Check that Matter shows the real position of the door.
 4. Keep the door in sight for the first movements.
 
-The firmware contains assumptions about the drive. Measure them, correct the constants, then run `make fuzz`:
+The firmware contains assumptions about the drive. Measure them, correct the constants, put the measured times into the drive model at the top of `test/host/fuzz_door.cpp`, then run `make fuzz`:
 
 | Measure | Constant |
 |---|---|
@@ -96,7 +96,7 @@ After the restart, the new firmware is on trial. It stays once Matter has starte
 - **Without a drive, the normal firmware goes back after 5 minutes**, because the bus is down. On the desk, install the `make fw-sim` image and run the simulator, or flash over USB: such an image is not on trial.
 - To go from the test firmware to the normal one on the desk, use `idf.py -B build -p <port> flash` without `erase-flash`. Pairing is kept.
 - During the trial, the log (`ota:`) shows what is up (1) and what is missing (0), and then the result. Read it with `idf.py -B build -p <port> monitor --no-reset`: without `--no-reset`, the monitor restarts the board, and that ends the trial.
-- **Did the update stay?** About 7 minutes after the upload, read the software version over Matter (`SoftwareVersionString`), for example with the Go controller. It is the git version of the build, with `-sim` for the test firmware.
+- **Did the update stay?** About 7 minutes after the upload, read the software version over Matter (`SoftwareVersionString`), for example with the Go controller. It is the git version of the build, with `-sim` for the test firmware. Commit before `make fw`, otherwise the version stays the same.
 
 ## Factory reset
 

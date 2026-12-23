@@ -12,6 +12,7 @@ import queue
 import re
 import subprocess
 import sys
+import termios
 import threading
 import time
 
@@ -68,6 +69,13 @@ class SerialTransport:
 
         self.port = serial.Serial(port, 115200, timeout=REPLY_TIMEOUT_S)
         self.rest = b""  # start of a line that was not complete yet
+        self.lost = None  # why the port is gone
+
+    def drop(self, error):
+        self.port.close()  # the next send() tries to open it again
+        if str(error) != self.lost:
+            print(f"port lost: {error}", flush=True)
+        self.lost = str(error)
 
     def send(self, line):
         try:
@@ -78,15 +86,16 @@ class SerialTransport:
             for old in lines:
                 show_log(old.decode(errors="replace"))
             self.port.write((line + "\n").encode())
-        except OSError:  # also the base of SerialException
-            self.port.close()  # the next send() tries to open it again
+            self.lost = None
+        except (OSError, termios.error) as error:  # OSError is also the base of SerialException
+            self.drop(error)
 
     def readline(self):
         """Returns "" on timeout and without a port."""
         try:
             line = self.rest + self.port.readline() if self.port.is_open else b""
-        except OSError:
-            self.port.close()
+        except (OSError, termios.error) as error:
+            self.drop(error)
             line = b""
         self.rest = b""
         return line.decode(errors="replace")

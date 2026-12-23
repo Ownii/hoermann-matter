@@ -108,6 +108,16 @@ After the restart, the new firmware is on trial. It stays once Matter has starte
 - During the trial, the log (`ota:`) shows what is up (1) and what is missing (0), and then the result. Read it with `idf.py -B build -p <port> monitor --no-reset`: without `--no-reset`, the monitor restarts the board, and that ends the trial.
 - **Did the update stay?** About 7 minutes after the upload, read the software version over Matter (`SoftwareVersionString`), for example with the device details of a Matter controller. It is the git version of the build, with `-sim` for the test firmware. Commit before `make fw`, otherwise the version stays the same.
 
+## Log
+
+`http://<board ip>/log` shows the last 16 kB of warnings, errors and messages of the door, the bus and updates. Everybody in the network can read it; the setup code and the Wi-Fi password are not in it. The log survives a crash or an update, but not a power cut.
+
+The last crash stays until the next one, also without power. This turns its backtrace into lines of code, with the `.elf` of exactly that build (keep `build/hoermann-matter.elf` of what is installed in the drive):
+
+```sh
+xtensa-esp32s3-elf-addr2line -pfiCe build/hoermann-matter.elf <addresses>
+```
+
 ## Factory reset
 
 Hold BOOT for 10 seconds while the board runs. This deletes pairing and Wi-Fi data and restarts the board; the firmware stays. If the door moves, the reset waits until it stands.
@@ -122,4 +132,4 @@ Flash the `make fw-sim` build (as above, with `-B build-sim`), close the monitor
 uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem…
 ```
 
-It takes `remote open|close|stop`, `light`, `quiet <seconds>` and `q`. This firmware does not use RS485, so it does not work in the drive. The simulator also shows the log of the firmware (`--log <file>` keeps all of it, including Matter), and reconnects when the board restarts.
+The test firmware has a console command `crash` to try the log. The simulator takes `remote open|close|stop`, `light`, `quiet <seconds>` and `q`. This firmware does not use RS485, so it does not work in the drive. The simulator also shows the log of the firmware (`--log <file>` keeps all of it, including Matter), and reconnects when the board restarts.

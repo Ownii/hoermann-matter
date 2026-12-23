@@ -18,6 +18,7 @@
 #include "core/health_gate.h"
 #include "core/hold_button.h"
 #include "hcp_transport.h"
+#include "log_store.h"
 
 static constexpr char TAG[] = "ota";
 
@@ -269,10 +270,16 @@ void ota_server_start()
     upload.method = HTTP_POST;
     upload.handler = handle_upload;
 
+    httpd_uri_t log = {};
+    log.uri = "/log";
+    log.method = HTTP_GET;
+    log.handler = [](httpd_req_t *req) { return log_store_handle_get(req); };
+
     httpd_handle_t server;
     esp_err_t err = httpd_start(&server, &config);
     if (err == ESP_OK) {
         err = httpd_register_uri_handler(server, &upload);
+        httpd_register_uri_handler(server, &log); // updates matter more, so its failure is no error
     }
     if (err != ESP_OK) { // the door still works, so keep going
         ESP_LOGE(TAG, "no updates possible, HTTP server failed: %s", esp_err_to_name(err));

@@ -4,6 +4,7 @@
 #include <app-common/zap-generated/callback.h>
 #include <app/clusters/window-covering-server/window-covering-server.h>
 #include <esp_err.h>
+#include <esp_log.h>
 #include <platform/CHIPDeviceLayer.h>
 
 #include "core/door_mapping.h"
@@ -13,6 +14,7 @@ using namespace esp_matter;
 using namespace chip::app::Clusters;
 namespace Cover = WindowCovering::Attributes;
 
+static const char TAG[] = "door";
 static constexpr chip::System::Clock::Milliseconds32 kReportInterval(100);
 // Google Home sends a target for every step while a slider is dragged, up to 0.7 s apart. Following
 // each of them would stop and reverse the door several times a second.
@@ -27,6 +29,7 @@ static uint16_t wanted_100ths; // last target from a controller
 
 static void move_to_wanted(chip::System::Layer *, void *)
 {
+    ESP_LOGI(TAG, "command: go to %d %%", door::percentOpen(wanted_100ths));
     with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
         door::noteControllerTarget(reported, wanted_100ths, now_ms);
         engine.setPosition(door::percentOpen(wanted_100ths), now_ms);
@@ -56,6 +59,7 @@ class DoorDelegate : public WindowCovering::Delegate {
 
     CHIP_ERROR HandleStopMotion() override
     {
+        ESP_LOGI(TAG, "command: stop");
         chip::DeviceLayer::SystemLayer().CancelTimer(move_to_wanted, nullptr);
         with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
             engine.stop(now_ms);
@@ -80,6 +84,7 @@ esp_err_t matter_door_on_attribute(attribute::callback_type_t type, uint16_t end
 {
     if (type == attribute::PRE_UPDATE && endpoint_id == light_id && cluster_id == OnOff::Id &&
         attribute_id == OnOff::Attributes::OnOff::Id) {
+        ESP_LOGI(TAG, "command: light %s", val->val.b ? "on" : "off");
         with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
             door::noteControllerLight(reported, val->val.b, now_ms);
             engine.setLight(val->val.b, now_ms);
@@ -108,9 +113,12 @@ static void report_changes(chip::System::Layer *layer, void *)
                esp_matter_nullable_uint16(*updates.target));
     }
     if (updates.opStatus) {
+        ESP_LOGI(TAG, "%s at %d %%", *updates.opStatus == 0 ? "stands" : *updates.opStatus == 5 ? "opens" : "closes",
+                 door::percentOpen(reported.current.value_or(0)));
         report(cover_id, WindowCovering::Id, Cover::OperationalStatus::Id, esp_matter_bitmap8(*updates.opStatus));
     }
     if (updates.light) {
+        ESP_LOGI(TAG, "light %s", *updates.light ? "on" : "off");
         report(light_id, OnOff::Id, OnOff::Attributes::OnOff::Id, esp_matter_bool(*updates.light));
     }
     SuccessOrDie(layer->StartTimer(kReportInterval, report_changes, nullptr));

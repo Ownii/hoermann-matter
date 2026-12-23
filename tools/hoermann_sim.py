@@ -25,7 +25,7 @@ START_DELAY_S = 0.2
 HELP = "commands: remote open|close|stop, light, quiet <seconds>, q"
 
 OPENING, CLOSING, OPEN, CLOSED, STOPPED = 0x01, 0x02, 0x20, 0x40, 0x00
-LOG = re.compile(r"[EWI] \(\d+\) (ota|hcp|app): .*")  # our tags; Matter logs far too much
+LOG = re.compile(r"[EWI] \(\d+\) (ota|hcp|app|door|log): .*")  # our tags; Matter logs far too much
 NAMES = {OPENING: "opening", CLOSING: "closing", OPEN: "open", CLOSED: "closed", STOPPED: "stopped"}
 
 

@@ -8,6 +8,7 @@
 #include "core/health_gate.h"
 #include "core/hoermann.h"
 #include "core/hold_button.h"
+#include "core/log_ring.h"
 
 using hcp::DoorState;
 using Bytes = std::vector<uint8_t>;
@@ -1257,7 +1258,65 @@ static void trial_rollback_is_final() {
     CHECK(trial.update(true, 400000) == ota::Verdict::Rollback);
 }
 
+static std::string readAll(const LogRing& ring, size_t step) {
+    std::string all;
+    char part[64];
+    uint32_t pos = 0;
+    while (const size_t len = ring.read(pos, part, step)) all.append(part, len);
+    return all;
+}
+
+static void log_ring_keeps_the_end() {
+    static LogRing ring;  // zeroed, so no valid magic
+    ring.written = 77;
+    ring.begin();
+    CHECK(readAll(ring, 64).empty());
+    ring.append("first\n");
+    ring.append("second\n");
+    CHECK(readAll(ring, 5) == "first\nsecond\n");
+    ring.begin();  // a restart
+    CHECK(readAll(ring, 64) == "first\nsecond\n");
+
+    std::string expected;
+    for (int i = 0; i < 5000; ++i) {
+        const std::string line = "line " + std::to_string(i) + "\n";
+        ring.append(line);
+        expected += line;
+    }
+    CHECK(readAll(ring, 64) == expected.substr(expected.size() - LogRing::kSize));
+    ring.append(expected);  // longer than the ring
+    CHECK(readAll(ring, 7) == expected.substr(expected.size() - LogRing::kSize));
+}
+
+static void log_ring_reader_overtaken() {
+    static LogRing ring;
+    ring.begin();
+    ring.append("old");
+    char part[64];
+    uint32_t pos = 0;
+    CHECK(ring.read(pos, part, 1) == 1);
+    ring.append(std::string(LogRing::kSize, 'n'));  // overwrites what was not read yet
+    CHECK(ring.read(pos, part, 2) == 2 && part[0] == 'n' && part[1] == 'n');
+}
+
+static void log_worthy() {
+    CHECK(isLogWorthy("W (12) wifi:something"));
+    CHECK(isLogWorthy("\033[0;31mE (12) chip[DL]: failed"));
+    CHECK(isLogWorthy("I (12) ota: upload, 5 bytes"));
+    CHECK(isLogWorthy("I (12) esp_netif_handlers: sta ip: 1.2.3.4"));
+    CHECK(!isLogWorthy("I (12) chip[SVR]: SetupQRCode: [MT:ABC]"));
+    CHECK(!isLogWorthy("SetupQRCode: [MT:ABC]"));  // Matter logs the text on its own
+    CHECK(!isLogWorthy("Error: something"));
+    CHECK(!isLogWorthy("I (12) wifi:connected with home, ota: x"));
+    CHECK(!isLogWorthy("I (12"));
+    CHECK(!isLogWorthy("\033"));
+    CHECK(!isLogWorthy(""));
+}
+
 int main() {
+    log_ring_keeps_the_end();
+    log_ring_reader_overtaken();
+    log_worthy();
     crc_known_vector();
     bad_crc_ignored();
     other_address_ignored();

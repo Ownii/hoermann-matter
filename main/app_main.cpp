@@ -14,6 +14,7 @@
 #include <setup_payload/OnboardingCodesUtil.h>
 
 #include "hcp_transport.h"
+#include "log_store.h"
 #include "matter_door.h"
 #include "ota.h"
 
@@ -99,6 +100,7 @@ extern "C" void app_main()
     using namespace chip::app::Clusters;
     namespace feature = cluster::window_covering::feature;
 
+    log_store_start();
     ota_start(); // before anything that may fail
     init_nvs();
     hcp_transport_start(); // before Matter: the drive expects replies early

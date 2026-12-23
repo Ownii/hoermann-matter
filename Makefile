@@ -4,6 +4,10 @@ test:
 	@mkdir -p build-host
 	$(CXX_CORE) test/host/test_core.cpp -o build-host/test_core && build-host/test_core
 
+fuzz:
+	@mkdir -p build-host
+	$(CXX_CORE) -O2 test/host/fuzz_door.cpp -o build-host/fuzz_door && build-host/fuzz_door
+
 host:
 	@mkdir -p build-host
 	$(CXX_CORE) test/host/hcp_host.cpp -o build-host/hcp_host
@@ -29,4 +33,4 @@ build/sdkconfig build-sim/sdkconfig:
 secrets/%:
 	@echo "$@ is missing: run tools/gen_secrets.sh first (or restore your backup)." >&2; exit 1
 
-.PHONY: test host e2e fw fw-sim
+.PHONY: test fuzz host e2e fw fw-sim

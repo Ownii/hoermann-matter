@@ -25,7 +25,10 @@ tools/gen_secrets.sh
 make fw              # firmware, build/hoermann-matter.bin (signed)
 make fw-sim          # test firmware, build-sim/: bus traffic over USB instead of RS485
 make test e2e        # host tests, no ESP toolchain needed
+make fuzz            # random door commands against a model of the drive
 ```
+
+Run `make fuzz` after tuning the assumptions about the drive in `components/core/src/hoermann.cpp`. It fails if an impulse would start a standing door.
 
 ## First flash over USB
 

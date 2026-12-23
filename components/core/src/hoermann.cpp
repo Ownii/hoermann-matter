@@ -26,13 +26,16 @@ constexpr uint16_t kStatusRegCount = 9;
 constexpr uint16_t kReadRegCount = 8;
 constexpr uint16_t kBusScan[] = {0x0000, 0x0005, 0x0430, 0x10FF, 0xA845};
 constexpr uint32_t kKeyPressMs = 100;
-constexpr uint32_t kCommandTtlMs = 2000;
-constexpr uint32_t kDoorStartMs = 30000;  // generous: a drive may warn before it moves
+
+// Assumptions about the drive - measure and adjust, then run `make fuzz`.
+// One more is kFrameGapSymbols in main/hcp_transport.cpp.
+constexpr uint32_t kDoorStartMs = 30000;  // key to reported movement; generous, a drive may warn first
 constexpr uint32_t kRecentMs = 1000;      // the drive reports every few 100 ms
 constexpr float kEndZone = 0.02f;         // no stop this close to an end stop ...
-constexpr float kFastestDoorPerMs = 0.1f / 1000;  // ... plus what this door travels since the report.
-                                                  // Assumed: 10 s from end to end. Tune on the real drive.
-constexpr uint32_t kRunDownMs = 2000;     // still moving after that: the impulse had no effect
+constexpr float kFastestDoorPerMs = 0.1f / 1000;  // ... plus what this door travels since the report
+constexpr uint32_t kRunDownMs = 2000;     // still moving after that: the impulse had no effect.
+                                          // Set it just above the measured run-down.
+constexpr uint32_t kLampReportMs = 2000;  // lamp key to reported light
 
 constexpr Command kOpenKey{0x0210, 0x0110, 0x0000};
 constexpr Command kCloseKey{0x0220, 0x0120, 0x0000};
@@ -80,6 +83,7 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
         if (frame[6] != 2 * qty || len != 9u + 2 * qty) return {};
         if (isStatus) {
             expireDoor(nowMs);
+            // In this order: onDoorState needs the position (register 1) before the state (register 2).
             for (uint16_t i = 0; i < qty; ++i) {
                 applyStatusRegister(start - kStatusAddr + i, word(frame + 7 + 2 * i), nowMs);
             }
@@ -163,7 +167,7 @@ void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
         }
     } else if (index == 6) {  // light
         const bool on = low == 0x14 || low == 0x10;
-        if (on != status_.lightOn && on == lightAfterToggle_) lightAfterToggle_.reset();
+        if (on != status_.lightOn && toggled_ && on == toggled_->on) toggled_.reset();
         status_.lightOn = on;
     }
 }
@@ -177,7 +181,8 @@ void Engine::onDoorState(DoorState state, uint32_t nowMs) {
     if (halt_ && !halting) {
         // If the door reversed before the impulse took effect, the impulse ends the new movement.
         if (halt_->reversalUnderWay && isMoving(state) && nowMs - halt_->atMs <= kRunDownMs) {
-            halt_ = {state, halt_->atMs, true, false};
+            halt_->movement = state;
+            halt_->reversalUnderWay = false;
         } else {
             halt_.reset();
         }
@@ -237,16 +242,15 @@ void Engine::fillCommandRegs(uint16_t* readRegs, uint32_t nowMs) {
         return;
     }
     expireDoor(nowMs);
-    if (light_ && (nowMs - light_->atMs > kCommandTtlMs || lightWanted_ == expectedLight(nowMs))) light_.reset();
+    if (light_ && (nowMs - light_->atMs > kCommandTtlMs || light_->on == expectedLight(nowMs))) light_.reset();
 
     if (door_.key == &kImpulseKey ? mayStop(nowMs) : door_.key && !door_.sent) {  // door first
         running_ = door_.key;
         doorKeySent(nowMs);
     } else if (light_) {
-        running_ = light_->key;
+        running_ = &kLampKey;
+        toggled_ = {light_->on, nowMs};
         light_.reset();
-        lightAfterToggle_ = lightWanted_;
-        toggledAtMs_ = nowMs;
     } else {
         return;
     }
@@ -275,9 +279,12 @@ void Engine::doorKeySent(uint32_t nowMs) {
         }
     }
     start_ = {door_.key, nowMs};
-    door_.sent = true;
-    door_.sinceMs = nowMs;
-    if (door_.target == 0) door_ = {};  // the drive stops at the end by itself
+    if (door_.target == 0) {  // the drive stops at the end by itself
+        door_ = {};
+    } else {
+        door_.sent = true;
+        door_.sinceMs = nowMs;
+    }
 }
 
 void Engine::open(uint32_t nowMs) { door_ = {&kOpenKey, nowMs}; }
@@ -304,14 +311,12 @@ void Engine::setPosition(int percentOpen, uint32_t nowMs) {
 
 void Engine::setLight(bool on, uint32_t nowMs) {
     if (!status_.valid) return;
-    light_ = {&kLampKey, nowMs};  // dropped before sending if the lamp is already as wanted
-    lightWanted_ = on;
+    light_ = {on, nowMs};  // dropped before sending if the lamp is already as wanted
 }
 
 // The lamp key only toggles, so toggles under way count.
 bool Engine::expectedLight(uint32_t nowMs) const {
-    const bool underWay = lightAfterToggle_ && nowMs - toggledAtMs_ <= kCommandTtlMs;
-    return underWay ? *lightAfterToggle_ : status_.lightOn;
+    return toggled_ && nowMs - toggled_->atMs <= kLampReportMs ? toggled_->on : status_.lightOn;
 }
 
 std::string handleHexFrame(Engine& engine, std::string_view hex, uint32_t nowMs) {

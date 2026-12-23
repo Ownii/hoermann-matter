@@ -28,6 +28,8 @@ struct Status {
     uint32_t lastFrameMs = 0;
 };
 
+inline constexpr uint32_t kCommandTtlMs = 2000;
+
 struct Command;  // register values of a simulated key press
 
 // Not thread-safe; callers lock.
@@ -36,8 +38,8 @@ public:
     // Returns the reply to send, empty if none.
     std::vector<uint8_t> handleFrame(const uint8_t* frame, size_t len, uint32_t nowMs);
 
-    // Commands expire after 2 s if the drive does not fetch them. A stop is only sent to a moving
-    // door; it waits for the start if an open/close was sent before.
+    // Commands expire after kCommandTtlMs if the drive does not fetch them. A stop is only sent to a
+    // moving door; it waits for the start if an open/close was sent before.
     void open(uint32_t nowMs);
     void close(uint32_t nowMs);
     void stop(uint32_t nowMs);
@@ -55,14 +57,20 @@ private:
     struct Halt {
         DoorState movement;
         uint32_t atMs;
-        bool byImpulse;       // else by the key for the other direction
-        bool reversalUnderWay;  // open/close was sent before the impulse, so another movement may follow
+        bool byImpulse;         // else by the key for the other direction
+        bool reversalUnderWay;  // open/close was sent before the impulse, so another movement may
+                                // follow; implies byImpulse
     };
     struct Intent {  // what the user wants from the door
         const Command* key = nullptr;  // open, close, impulse (stop) or none
         uint32_t sinceMs = 0;          // last sign of life, for the expiry
-        bool sent = false;
+        bool sent = false;  // for a stop: the first impulse is sent, one more may follow
         float target = 0;  // intermediate position where open/close shall end, 0 = none
+    };
+
+    struct Lamp {
+        bool on;
+        uint32_t atMs;
     };
 
     void fillCommandRegs(uint16_t* readRegs, uint32_t nowMs);
@@ -83,10 +91,8 @@ private:
     std::optional<Halt> halt_;          // a sent key ends this movement, end not yet reported
     std::optional<uint32_t> movingMs_;  // time of the last door state, if that was a movement
 
-    std::optional<Press> light_;            // toggle not yet sent
-    bool lightWanted_ = false;              // what light_ is for
-    std::optional<bool> lightAfterToggle_;  // toggle sent, not yet reported by the drive
-    uint32_t toggledAtMs_ = 0;
+    std::optional<Lamp> light_;    // wanted, toggle not yet sent
+    std::optional<Lamp> toggled_;  // toggle sent, not yet reported by the drive
 };
 
 // The line protocol of tools/hoermann_sim.py: takes a frame as hex, returns the answer line without

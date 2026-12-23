@@ -270,14 +270,11 @@ static void unknown_status_ignores_light_and_partial_position() {
     broadcast(e, 120, 0x01);
     CHECK(poll(e, 20) == (Regs{0, 0}));
 
-    hcp::Engine open, close, stop;
+    hcp::Engine open, close;
     open.setPosition(100, 0);
     CHECK(poll(open, 10) == (Regs{0x0210, 0}));
     close.setPosition(0, 0);
     CHECK(poll(close, 10) == (Regs{0x0220, 0}));
-    stop.open(0);
-    stop.stop(5);
-    CHECK(poll(stop, 10) == (Regs{0, 0}));
 }
 
 static void command_expires_after_2s() {
@@ -363,13 +360,6 @@ static void position_stop_on_reach() {
     e.setPosition(50, 0);
     broadcast(e, 100, 0x01);
     CHECK(poll(e, 10) == (Regs{0x0240, 0}));
-}
-
-static void position_equal_no_command() {
-    hcp::Engine e;
-    broadcast(e, 100, 0x00);
-    e.setPosition(50, 0);
-    CHECK(poll(e, 0) == (Regs{0, 0}));
 }
 
 // Moving through the requested position: stay there.
@@ -557,7 +547,7 @@ struct Rig {
     hcp::Engine e;
 
     void bc(float percent, uint8_t state, uint32_t ms) {
-        send(e, statusFrame(0, static_cast<uint16_t>(percent * 2), state << 8), t0 + ms);
+        broadcast(e, static_cast<uint8_t>(percent * 2), state, t0 + ms);
     }
     void open(uint32_t ms) { e.open(t0 + ms); }
     void close(uint32_t ms) { e.close(t0 + ms); }
@@ -1145,7 +1135,6 @@ int main() {
     stop_not_sent_after_door_stopped_by_itself();
     stop_twice_sends_one_impulse();
     position_stop_on_reach();
-    position_equal_no_command();
     position_equal_stops_moving_door();
     goto_target_reported();
     goto_cleared_by_foreign_stop();

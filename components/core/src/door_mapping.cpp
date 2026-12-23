@@ -6,6 +6,7 @@
 namespace door {
 
 static constexpr uint32_t holdMs = 3000;
+static_assert(holdMs > hcp::kCommandTtlMs);
 
 uint16_t toMatter100ths(float hoermannPos) {
     return std::clamp(std::lround((1.0f - hoermannPos) * 10000.0f), 0L, 10000L);

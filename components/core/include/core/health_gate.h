@@ -7,6 +7,7 @@ namespace ota {
 
 enum class Verdict { Wait, MarkValid, Rollback };
 
-Verdict evaluate(bool wifiUp, bool matterUp, bool busUp, uint32_t elapsedMs);
+// serverUp: the HTTP server for the next update runs. Without it, only USB could replace the image.
+Verdict evaluate(bool wifiUp, bool matterUp, bool busUp, bool serverUp, uint32_t elapsedMs);
 
 }  // namespace ota

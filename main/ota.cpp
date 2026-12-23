@@ -1,0 +1,242 @@
+#include "ota.h"
+
+#include <atomic>
+
+#include <driver/gpio.h>
+#include <esp_err.h>
+#include <esp_http_server.h>
+#include <esp_log.h>
+#include <esp_matter.h>
+#include <esp_ota_ops.h>
+#include <esp_system.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include "core/health_gate.h"
+#include "core/hold_button.h"
+#include "hcp_transport.h"
+
+static constexpr char TAG[] = "ota";
+
+static constexpr gpio_num_t kBootButton = GPIO_NUM_0;
+static constexpr uint32_t kBusTimeoutMs = 10000;
+// No door moves for that long. If the drive still reports it, do not wait for ever: the board would
+// never leave the old or the broken firmware. At worst, a partial target or a stop is lost and the
+// drive runs to its end stop.
+static constexpr uint32_t kMaxDoorWaitMs = 300000;
+// Each flash sector stalls both cores for about 50 ms, and replies to the drive are late. The pause
+// lets the drive get proper replies in between. Assumption about the drive - measure and adjust.
+static constexpr uint32_t kSectorPauseMs = 100;
+static constexpr size_t kSectorSize = 4096;
+
+static std::atomic<bool> wifi_up{false};
+static std::atomic<bool> matter_up{false};
+static std::atomic<bool> server_up{false};
+static std::atomic<bool> on_trial{false};      // new image, not yet marked valid
+static std::atomic<bool> update_ready{false};  // the next restart boots the uploaded image
+
+static bool door_busy()
+{
+    return with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return engine.doorBusy(now_ms); });
+}
+
+static ota::Verdict trial_verdict(uint32_t now_ms)
+{
+    const bool bus_up = with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
+        return engine.status().valid && now_ms - engine.status().lastFrameMs < kBusTimeoutMs;
+    });
+    const ota::Verdict verdict = ota::evaluate(wifi_up, matter_up, bus_up, server_up, now_ms);
+    static uint32_t logged_ms = 0;
+    if (verdict != ota::Verdict::MarkValid && now_ms - logged_ms >= 10000) {
+        logged_ms = now_ms;
+        ESP_LOGW(TAG, "new firmware on trial: wifi %d, matter %d, bus %d, server %d", wifi_up.load(),
+                 matter_up.load(), bus_up, server_up.load());
+    }
+    return verdict;
+}
+
+// Everything that restarts the board, and the trial of a new image. Not in the esp_timer task: a
+// rollback checks the signature of the previous image, which takes time and stack.
+static void supervisor_task(void *)
+{
+    HoldButton button;
+    bool reset_requested = false;
+    uint32_t waiting_since_ms = 0;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        const uint32_t now_ms = esp_timer_get_time() / 1000; // since boot
+        if (button.held(gpio_get_level(kBootButton) == 0, now_ms)) {
+            ESP_LOGW(TAG, "BOOT button held: factory reset");
+            reset_requested = true;
+        }
+        const ota::Verdict verdict = on_trial ? trial_verdict(now_ms) : ota::Verdict::Wait;
+        if (!reset_requested && !update_ready && verdict == ota::Verdict::Wait) {
+            waiting_since_ms = now_ms;
+            continue;
+        }
+        if (door_busy() && now_ms - waiting_since_ms < kMaxDoorWaitMs) {
+            continue;
+        }
+
+        if (reset_requested) {
+            esp_matter::factory_reset(); // restarts from the Matter task
+        } else if (update_ready) {
+            ESP_LOGI(TAG, "restarting into the new firmware");
+            esp_restart();
+        } else if (verdict == ota::Verdict::MarkValid) {
+            const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+            if (err == ESP_OK) {
+                ESP_LOGI(TAG, "new firmware works, keeping it");
+                on_trial = false;
+                continue;
+            }
+            ESP_LOGE(TAG, "cannot mark the new firmware as valid: %s", esp_err_to_name(err));
+        } else {
+            ESP_LOGE(TAG, "new firmware does not work, going back to the previous one");
+            const esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+            ESP_LOGE(TAG, "rollback failed: %s", esp_err_to_name(err)); // no intact previous image
+        }
+        vTaskDelay(pdMS_TO_TICKS(10000)); // the restart is under way, or something failed: try again later
+    }
+}
+
+void ota_start()
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    // An image flashed over USB is not on trial: the bootloader marks it valid.
+    on_trial = esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
+    ESP_LOGI(TAG, "running from %s%s", running->label, on_trial ? ", new firmware on trial" : "");
+
+    gpio_config_t config = {};
+    config.pin_bit_mask = 1ULL << kBootButton;
+    config.mode = GPIO_MODE_INPUT;
+    config.pull_up_en = GPIO_PULLUP_ENABLE;
+    ESP_ERROR_CHECK(gpio_config(&config));
+
+    const BaseType_t created = xTaskCreate(supervisor_task, "supervisor", 8192, nullptr, 2, nullptr);
+    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+}
+
+void ota_note_wifi(bool up)
+{
+    wifi_up = up;
+}
+
+void ota_note_matter(bool up)
+{
+    matter_up = up;
+}
+
+struct Answer {
+    const char *status; // nullptr: go on
+    const char *text;
+};
+
+static Answer receive_image(httpd_req_t *req, esp_ota_handle_t ota)
+{
+    char buffer[1024];
+    size_t received = 0;
+    while (received < req->content_len) {
+        const int len = httpd_req_recv(req, buffer, sizeof(buffer));
+        if (len <= 0) { // timeout or disconnect
+            return {"400 Bad Request", "upload incomplete"};
+        }
+        if (door_busy()) {
+            return {"409 Conflict", "aborted, the door started to move: try again when it stands"};
+        }
+        if (const esp_err_t err = esp_ota_write(ota, buffer, len); err != ESP_OK) {
+            return {"400 Bad Request", err == ESP_ERR_OTA_VALIDATE_FAILED ? "not a firmware image" : "flash write failed"};
+        }
+        const size_t sector = received / kSectorSize;
+        received += len;
+        if (received / kSectorSize != sector) {
+            vTaskDelay(pdMS_TO_TICKS(kSectorPauseMs));
+        }
+    }
+    return {};
+}
+
+static Answer install(httpd_req_t *req)
+{
+    if (update_ready) {
+        return {"409 Conflict", "an update is already installed, the board restarts as soon as the door stands"};
+    }
+    if (on_trial) { // esp_ota_begin() would refuse as well
+        return {"409 Conflict", "the running firmware is still on trial: try again in 5 minutes"};
+    }
+    if (door_busy()) {
+        return {"409 Conflict", "the door is moving: try again when it stands"};
+    }
+    const esp_partition_t *slot = esp_ota_get_next_update_partition(nullptr);
+    if (req->content_len == 0 || req->content_len > slot->size) { // 0: also without Content-Length
+        return {"413 Content Too Large", "Content-Length is missing or larger than the slot for the firmware"};
+    }
+
+    esp_ota_handle_t ota;
+    if (esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) { // leaves no handle behind
+        return {"400 Bad Request", "cannot start the update"};
+    }
+    if (const Answer failure = receive_image(req, ota); failure.status) {
+        esp_ota_abort(ota);
+        return failure;
+    }
+    // Checks the signature against the key of the running image. Frees the handle in any case.
+    if (esp_ota_end(ota) != ESP_OK) {
+        return {"400 Bad Request", "image damaged or not signed with the key of this board"};
+    }
+    if (esp_ota_set_boot_partition(slot) != ESP_OK) {
+        return {"400 Bad Request", "cannot activate the image"};
+    }
+    return {"200 OK", "update installed, the board restarts as soon as the door stands"};
+}
+
+// The server handles one request at a time, so there are no parallel uploads.
+static esp_err_t handle_upload(httpd_req_t *req)
+{
+    ESP_LOGI(TAG, "upload, %u bytes", static_cast<unsigned>(req->content_len));
+    const Answer answer = install(req);
+    const bool installed = answer.status[0] == '2';
+    ESP_LOG_LEVEL(installed ? ESP_LOG_INFO : ESP_LOG_WARN, TAG, "%s: %s", answer.status, answer.text);
+
+    char body[128];
+    snprintf(body, sizeof(body), "%s\n", answer.text);
+    httpd_resp_set_status(req, answer.status);
+    httpd_resp_sendstr(req, body); // if this fails, the client is gone
+    if (installed) {
+        vTaskDelay(pdMS_TO_TICKS(500)); // let the answer out
+        update_ready = true;
+        return ESP_OK;
+    }
+    // Closing the connection while the client still sends would reset it, and the client might never
+    // see the answer. So read on until it stops, but not for ever.
+    const int64_t until_us = esp_timer_get_time() + 5000000;
+    while (esp_timer_get_time() < until_us && httpd_req_recv(req, body, sizeof(body)) > 0) {
+    }
+    return ESP_FAIL; // closes the connection
+}
+
+void ota_server_start()
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.task_priority = 1; // like Matter
+    config.stack_size = 8192; // for the signature check
+    config.recv_wait_timeout = 10;
+    config.lru_purge_enable = true; // connections of vanished clients must not block the next upload
+
+    httpd_uri_t upload = {};
+    upload.uri = "/ota";
+    upload.method = HTTP_POST;
+    upload.handler = handle_upload;
+
+    httpd_handle_t server;
+    esp_err_t err = httpd_start(&server, &config);
+    if (err == ESP_OK) {
+        err = httpd_register_uri_handler(server, &upload);
+    }
+    if (err != ESP_OK) { // the door still works, so keep going
+        ESP_LOGE(TAG, "no updates possible, HTTP server failed: %s", esp_err_to_name(err));
+        return;
+    }
+    server_up = true;
+}

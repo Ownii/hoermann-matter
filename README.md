@@ -47,6 +47,34 @@ The same port is a console. To join Wi-Fi without BLE commissioning:
 matter esp wifi connect <ssid> <psk>
 ```
 
+A controller that pairs over IP only (such as the Go controller) needs the board on Wi-Fi first: use this command, or pair with Google or Apple Home and open a pairing window for the controller there.
+
+## Update over Wi-Fi
+
+```sh
+make fw
+tools/ota_push.sh <board ip>            # or: tools/ota_push.sh <board ip> build-sim/hoermann-matter.bin
+```
+
+This takes roughly a minute. There is no password; the board checks the signature. Older signed images are accepted too. A refused or broken upload changes nothing, just try again:
+
+| Answer | Meaning |
+|---|---|
+| `200` | Installed. The board restarts as soon as the door stands (after 5 minutes at the latest). |
+| `409` | Not now: the door moves or has just got a command, the running firmware is still on trial, or an installed update waits for its restart. The text says which. |
+| `413` | `Content-Length` is missing, or the file is larger than the slot (1.9 MB). |
+| `400` | Upload incomplete, not a firmware image, damaged, or not signed with the key of this board. |
+
+After the restart, the new firmware is on trial. It stays once Wi-Fi, Matter, the bus to the drive and the update server all run. If that takes more than 5 minutes, or if it crashes, hangs or loses power before that, the board goes back to the previous firmware. Pairing and Wi-Fi data are kept either way.
+
+- **Without a drive, the normal firmware goes back after 5 minutes**, because the bus is down. On the desk, install the `make fw-sim` image and run the simulator, or flash over USB: such an image is not on trial.
+- The `fw-sim` image does not work in the drive. If you install it there by mistake, it goes back by itself.
+- Log (`ota:`): `new firmware on trial: wifi 1, matter 1, bus 0, server 1` shows what is missing (0), then `new firmware works, keeping it` or `new firmware does not work, going back to the previous one`.
+
+## Factory reset
+
+Hold BOOT for 10 seconds while the board runs. This deletes pairing and Wi-Fi data and restarts the board; the firmware stays. If the door moves, the reset waits until it stands.
+
 ## Test without a drive
 
 Flash the `make fw-sim` build (as above, with `-B build-sim`), close the monitor and let the simulator play the drive over USB:

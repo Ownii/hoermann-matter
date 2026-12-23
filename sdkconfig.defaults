@@ -10,6 +10,11 @@ CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
 CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
 CONFIG_SECURE_BOOT_SIGNING_KEY="secrets/ota_signing_key.pem"
 
+# A task that hogs the CPU restarts the board (default: only a log line), which also rolls back a new
+# image. 10 s instead of 5, because nobody measured yet how long the signature check and pairing take.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+
 # Matter identity: test VID/PID, setup code from tools/gen_secrets.sh
 CONFIG_DEVICE_VENDOR_ID=0xFFF1
 CONFIG_DEVICE_PRODUCT_ID=0x8000

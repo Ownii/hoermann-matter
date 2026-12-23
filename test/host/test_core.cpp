@@ -6,6 +6,7 @@
 #include "core/door_mapping.h"
 #include "core/health_gate.h"
 #include "core/hoermann.h"
+#include "core/hold_button.h"
 
 using hcp::DoorState;
 using Bytes = std::vector<uint8_t>;
@@ -995,6 +996,79 @@ static void unknown_state_is_no_movement_report() {
     CHECK(!r.e.status().valid);
 }
 
+static void door_busy_while_moving() {
+    hcp::Engine e;
+    CHECK(!e.doorBusy(0));  // nothing known
+    broadcast(e, 0, 0x40, 0);
+    CHECK(!e.doorBusy(100));
+    broadcast(e, 20, 0x01, 200);
+    CHECK(e.doorBusy(300));
+    broadcast(e, 100, 0x00, 400);
+    CHECK(!e.doorBusy(500));
+}
+
+static void door_busy_from_command_to_end_of_movement() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x40, 0);
+    e.setPosition(50, 0);
+    CHECK(e.doorBusy(10));  // not fetched yet
+    poll(e, 100);
+    CHECK(e.doorBusy(5000));  // sent, a slow drive did not report the start yet
+    broadcast(e, 20, 0x01, 6000);
+    poll(e, 6100);
+    broadcast(e, 100, 0x01, 7000);  // target reached
+    CHECK(e.doorBusy(7010));
+    poll(e, 7100);
+    CHECK(e.doorBusy(7200));  // stop sent, runs down
+    broadcast(e, 102, 0x00, 7300);
+    CHECK(!e.doorBusy(7310));
+}
+
+static void door_busy_with_full_open_sent() {  // the engine keeps no target for this one
+    hcp::Engine e;
+    broadcast(e, 0, 0x40, 0);
+    e.open(0);
+    poll(e, 100);
+    CHECK(e.doorBusy(5000));
+}
+
+// A dead bus must not block updates for good.
+static void door_busy_ends_without_reports() {
+    hcp::Engine unfetched;
+    broadcast(unfetched, 0, 0x40, 0);
+    unfetched.setPosition(50, 0);
+    CHECK(!unfetched.doorBusy(3000));
+
+    hcp::Engine moving;
+    broadcast(moving, 20, 0x01, 0);
+    CHECK(moving.doorBusy(30000));  // may still travel
+    CHECK(!moving.doorBusy(61000));
+}
+
+static void hold_button_fires_once_after_10s() {
+    HoldButton button;
+    CHECK(!button.held(false, 1000));
+    CHECK(!button.held(true, 1100));
+    CHECK(!button.held(true, 10900));
+    CHECK(button.held(true, 11000));
+    CHECK(!button.held(true, 30000));  // still down
+    CHECK(!button.held(false, 30100));
+    CHECK(button.held(true, 40100));
+}
+
+static void hold_button_restarts_on_release() {
+    HoldButton button;
+    button.held(false, 0);
+    CHECK(!button.held(true, 9000));
+    CHECK(!button.held(false, 9100));
+    CHECK(!button.held(true, 11000));
+}
+
+static void hold_button_ignores_line_stuck_since_boot() {
+    HoldButton button;
+    for (uint32_t t = 0; t < 60000; t += 100) CHECK(!button.held(true, t));
+}
+
 static void to_matter_100ths() {
     CHECK(door::toMatter100ths(1.0f) == 0);
     CHECK(door::toMatter100ths(0.0f) == 10000);
@@ -1102,9 +1176,13 @@ static void target_hold_survives_clock_wrap() {
 }
 
 static void health_gate() {
-    CHECK(ota::evaluate(true, true, true, 10000) == ota::Verdict::MarkValid);
-    CHECK(ota::evaluate(true, true, false, 299000) == ota::Verdict::Wait);
-    CHECK(ota::evaluate(true, true, false, 300000) == ota::Verdict::Rollback);
+    using ota::Verdict;
+    CHECK(ota::evaluate(true, true, true, true, 10000) == Verdict::MarkValid);
+    for (int missing = 0; missing < 4; ++missing) {
+        const auto up = [&](int i) { return i != missing; };
+        CHECK(ota::evaluate(up(0), up(1), up(2), up(3), 299000) == Verdict::Wait);
+        CHECK(ota::evaluate(up(0), up(1), up(2), up(3), 300000) == Verdict::Rollback);
+    }
 }
 
 int main() {
@@ -1173,6 +1251,13 @@ int main() {
     target_given_up_when_door_is_reversed();
     stop_on_standing_door_does_not_linger();
     unknown_state_is_no_movement_report();
+    door_busy_while_moving();
+    door_busy_from_command_to_end_of_movement();
+    door_busy_with_full_open_sent();
+    door_busy_ends_without_reports();
+    hold_button_fires_once_after_10s();
+    hold_button_restarts_on_release();
+    hold_button_ignores_line_stuck_since_boot();
     to_matter_100ths();
     target_to_percent();
     op_status();

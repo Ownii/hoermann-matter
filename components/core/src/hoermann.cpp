@@ -30,6 +30,7 @@ constexpr uint32_t kKeyPressMs = 100;
 // Assumptions about the drive - measure and adjust, then run `make fuzz`.
 // One more is kFrameGapSymbols in main/hcp_transport.cpp.
 constexpr uint32_t kDoorStartMs = 30000;  // key to reported movement; generous, a drive may warn first
+constexpr uint32_t kTravelMs = 60000;     // without reports for that long, a moving door is at its end
 constexpr uint32_t kRecentMs = 1000;      // the drive reports every few 100 ms
 constexpr float kEndZone = 0.02f;         // no stop this close to an end stop ...
 constexpr float kFastestDoorPerMs = 0.1f / 1000;  // ... plus what this door travels since the report
@@ -217,6 +218,11 @@ void Engine::expireDoor(uint32_t nowMs) {
     if (halt_ && nowMs - halt_->atMs > kDoorStartMs) halt_.reset();
     if (door_.key == &kImpulseKey && start_) return;  // waits for the start
     if (door_.key && nowMs - door_.sinceMs > (door_.sent ? kDoorStartMs : kCommandTtlMs)) door_ = {};
+}
+
+bool Engine::doorBusy(uint32_t nowMs) {
+    expireDoor(nowMs);
+    return door_.key || start_ || (movingMs_ && nowMs - *movingMs_ <= kTravelMs);
 }
 
 // The impulse key starts a standing door. So the last report must be a recent movement, and not the

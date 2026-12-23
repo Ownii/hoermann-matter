@@ -14,6 +14,7 @@
 
 #include "hcp_transport.h"
 #include "matter_door.h"
+#include "ota.h"
 
 static_assert(CHIP_DEVICE_CONFIG_USE_TEST_SETUP_PIN_CODE != 20202021,
               "public default passcode: run tools/gen_secrets.sh");
@@ -48,12 +49,28 @@ static void init_nvs()
     ESP_ERROR_CHECK(err);
 }
 
+static void on_matter_event(const chip::DeviceLayer::ChipDeviceEvent *event, intptr_t)
+{
+    using namespace chip::DeviceLayer;
+    if (event->Type == DeviceEventType::kServerReady) { // initialized and listening on the network
+        ota_note_matter(true);
+    } else if (event->Type == DeviceEventType::kInterfaceIpAddressChanged) {
+        const InterfaceIpChangeType change = event->InterfaceIpAddressChanged.Type;
+        if (change == InterfaceIpChangeType::kIpV4_Assigned) {
+            ota_note_wifi(true);
+        } else if (change == InterfaceIpChangeType::kIpV4_Lost) {
+            ota_note_wifi(false);
+        }
+    }
+}
+
 extern "C" void app_main()
 {
     using namespace esp_matter;
     using namespace chip::app::Clusters;
     namespace feature = cluster::window_covering::feature;
 
+    ota_start(); // before anything that may fail
     init_nvs();
     hcp_transport_start(); // before Matter: the drive expects replies early
 
@@ -79,7 +96,7 @@ extern "C" void app_main()
     endpoint::on_off_light::config_t light_config;
     endpoint_t *light = endpoint::on_off_light::create(node, &light_config, ENDPOINT_FLAG_NONE, nullptr);
 
-    ESP_ERROR_CHECK(esp_matter::start(nullptr));
+    ESP_ERROR_CHECK(esp_matter::start(on_matter_event));
     matter_door_init(endpoint::get_id(cover), endpoint::get_id(light));
 
     // No line editing. Matter only turns it off when no terminal answers at boot; with it on, every
@@ -91,4 +108,5 @@ extern "C" void app_main()
 
     PrintOnboardingCodes(chip::RendezvousInformationFlags(chip::RendezvousInformationFlag::kBLE,
                                                           chip::RendezvousInformationFlag::kOnNetwork));
+    ota_server_start();
 }

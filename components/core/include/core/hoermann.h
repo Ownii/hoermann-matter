@@ -48,6 +48,9 @@ public:
     void setPosition(int percentOpen, uint32_t nowMs);
     void setLight(bool on, uint32_t nowMs);
     const Status& status() const { return status_; }
+    // The door moves or is about to: a command waits, or its movement is not reported yet. A restart
+    // would now lose a stop or a partial target.
+    bool doorBusy(uint32_t nowMs);
 
 private:
     struct Press {

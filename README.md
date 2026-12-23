@@ -1,5 +1,7 @@
 # hoermann-matter
 
+<img src="docs/images/board-on.png" alt="Illustration of the RS485 bridge" width="240">
+
 Minimal Matter firmware (esp-matter, Matter over Wi-Fi) for the TyNet RS485 bridge (ESP32-S3) in a Hörmann garage door drive (series 4).
 
 Private hobby project, not affiliated with Hörmann or TyNet, not certified, no warranty. It moves a real door: use it at your own risk and leave the safety devices of the drive active. Anyone who can control your smart home, including voice assistants and scenes such as "open all blinds", can open the garage.
@@ -53,7 +55,7 @@ An unpaired board accepts pairing only for 15 minutes after power-on.
 
 - **Google Home:** Google only pairs uncertified devices that are registered in your own account. Everybody who uses this firmware has to do this once, before pairing:
   1. Open the [Google Home Developer Console](https://console.home.google.com) with the account of your Google Home app and create a project.
-  2. *Add Matter integration*: product name `RS485 Hörmann Garagentor`, device type *Window Covering* (*Blinds*, in German *Jalousien*), vendor ID `0xFFF1` (a test ID, not an Alliance-issued one), product ID `0x8000`. *Save & continue*.
+  2. *Add Matter integration*: product name `RS485 Hörmann Garagentor`, device type *Window Covering* (*Blinds*, in German *Jalousien*), vendor ID `0xFFF1` (a test ID, not an Alliance-issued one), product ID `0x8000`. *Save & continue*. Optional product images: `docs/images/board-off.png` (before setup) and `board-on.png` (set up).
   3. If you already have an integration with these IDs, use that one: each combination may only exist once.
 
   You also need a Google hub (for example a Nest Hub) in the same home.

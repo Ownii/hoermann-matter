@@ -48,7 +48,7 @@ Unplug and replug without BOOT, then `idf.py -B build -p /dev/cu.usbmodem* monit
 
 An unpaired board accepts pairing only for 15 minutes after power-on.
 
-- **Google Home:** first create a Matter integration with VID `0xFFF1` and PID `0x8000` in the Google Home Developer Console.
+- **Google Home:** first create a Matter integration named `RS485 Hörmann Garagentor` (device type Window Covering) with VID `0xFFF1` and PID `0x8000` in the Google Home Developer Console.
 - **Apple Home:** accept the warning about an uncertified accessory.
 
 When the last pairing is removed, the board accepts a new one for 15 minutes, but only over the Wi-Fi it is on. Pairing over Bluetooth, as for another Wi-Fi, needs a power cycle.

@@ -18,7 +18,7 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 # Matter identity: test VID/PID, setup code from tools/gen_secrets.sh
 CONFIG_DEVICE_VENDOR_ID=0xFFF1
 CONFIG_DEVICE_PRODUCT_ID=0x8000
-CONFIG_CHIP_PROJECT_CONFIG="secrets/chip_project_config.h"
+CONFIG_CHIP_PROJECT_CONFIG="main/chip_project_config.h"
 
 # Store the door position after a movement, not during it: flash writes delay replies to the drive.
 CONFIG_ESP_MATTER_DEFERRED_ATTR_PERSISTENCE_TIME_MS=60000

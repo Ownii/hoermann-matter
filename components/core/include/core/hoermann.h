@@ -26,6 +26,7 @@ struct Status {
     bool lightOn = false;
     bool valid = false;  // door state received from a status broadcast
     uint32_t lastFrameMs = 0;  // last good frame
+    uint32_t foreignStops = 0;  // how often the door stopped on its way without a key from here
     uint32_t frames = 0;
     uint32_t goodFrames = 0;  // the others: CRC, address or content wrong, or our own echoed reply
 };

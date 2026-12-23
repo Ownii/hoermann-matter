@@ -102,8 +102,17 @@ static void report(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute
 
 static void report_changes(chip::System::Layer *layer, void *)
 {
-    const door::Updates updates = with_hcp(
-        [](hcp::Engine &engine, uint32_t now_ms) { return door::diff(engine.status(), reported, now_ms); });
+    static uint32_t foreign_stops = 0;
+    uint32_t stops = 0;
+    const door::Updates updates = with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
+        stops = engine.status().foreignStops;
+        return door::diff(engine.status(), reported, now_ms);
+    });
+    if (stops != foreign_stops) { // somebody at the door: a target still waiting must not start it again
+        foreign_stops = stops;
+        ESP_LOGI(TAG, "stopped by a button or remote");
+        layer->CancelTimer(move_to_wanted, nullptr);
+    }
     if (updates.current) {
         report(cover_id, WindowCovering::Id, Cover::CurrentPositionLiftPercent100ths::Id,
                esp_matter_nullable_uint16(*updates.current));

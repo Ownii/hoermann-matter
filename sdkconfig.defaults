@@ -17,6 +17,8 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 
 # The last crash, for GET /log
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+# Own stack, so that it also works after a stack overflow
+CONFIG_ESP_COREDUMP_STACK_SIZE=1792
 
 # Matter identity: test VID/PID, setup code from tools/gen_secrets.sh
 CONFIG_DEVICE_VENDOR_ID=0xFFF1

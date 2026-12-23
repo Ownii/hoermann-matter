@@ -1299,6 +1299,55 @@ static void log_ring_reader_overtaken() {
     CHECK(ring.read(pos, part, 2) == 2 && part[0] == 'n' && part[1] == 'n');
 }
 
+static void log_lines_in_parts() {
+    static LogRing ring;
+    ring.begin();
+    LogLines lines;
+    const int a = 0, b = 0;
+    lines.add(ring, &a, "W (1) wifi:", false);
+    lines.add(ring, &a, "no access point", false);
+    lines.add(ring, &a, "\n", false);
+    lines.add(ring, &a, "SetupQRCode: [SECRET]", false);
+    CHECK(readAll(ring, 64) == "W (1) wifi:no access point\n");
+    lines.add(ring, &a, "W (2) wifi:", false);
+    lines.add(ring, &b, "SetupQRCode: [SECRET]", false);
+    lines.add(ring, &b, "I (3) ota: on\n", false);  // in between
+    lines.add(ring, &a, "SetupQRCode: [SECRET]", false);
+    CHECK(readAll(ring, 64) == "W (1) wifi:no access point\nW (2) wifi:\nI (3) ota: on\n");
+}
+
+// A line cut off by the buffer has no line break. What follows must be checked again.
+static void log_cut_line_opens_nothing() {
+    static LogRing ring;
+    ring.begin();
+    LogLines lines;
+    const int task = 0;
+    lines.add(ring, &task, "E (1) x: long", true);
+    lines.add(ring, &task, "SetupQRCode: [SECRET]", false);
+    lines.add(ring, &task, "E (2) y: no break", false);
+    lines.add(ring, &task, "SetupQRCode: [SECRET]", false);
+    lines.add(ring, &task, "W (3) wifi:", false);
+    lines.add(ring, &task, "I (4) chip[DL]: SSID: SECRET\n", false);
+    CHECK(readAll(ring, 64).find("SECRET") == std::string::npos);
+}
+
+static void foreign_stop_counted() {
+    hcp::Engine e;
+    broadcast(e, 60, 0x01, 0);    // opening, by somebody else
+    broadcast(e, 80, 0x00, 200);  // and stopped again
+    CHECK(e.status().foreignStops == 1);
+    broadcast(e, 80, 0x00, 400);
+    CHECK(e.status().foreignStops == 1);
+    broadcast(e, 100, 0x01, 600);
+    broadcast(e, 200, 0x20, 800);  // the end is no stop
+    CHECK(e.status().foreignStops == 1);
+    broadcast(e, 150, 0x02, 1000);
+    e.stop(1010);
+    CHECK(poll(e, 1020)[0] == 0x0240);
+    broadcast(e, 140, 0x00, 1300);  // our own
+    CHECK(e.status().foreignStops == 1);
+}
+
 static void log_worthy() {
     CHECK(isLogWorthy("W (12) wifi:something"));
     CHECK(isLogWorthy("\033[0;31mE (12) chip[DL]: failed"));
@@ -1317,6 +1366,9 @@ int main() {
     log_ring_keeps_the_end();
     log_ring_reader_overtaken();
     log_worthy();
+    log_lines_in_parts();
+    log_cut_line_opens_nothing();
+    foreign_stop_counted();
     crc_known_vector();
     bad_crc_ignored();
     other_address_ignored();

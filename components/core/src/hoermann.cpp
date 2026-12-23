@@ -181,6 +181,9 @@ void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
 // Matches a reported state with what was sent, then with the intent. An intent whose key is not
 // sent yet, or whose start is still to come, survives a standing door.
 void Engine::onDoorState(DoorState state, uint32_t nowMs) {
+    if (status_.valid && isMoving(status_.state) && state == DoorState::Stopped && !halt_ && !start_) {
+        ++status_.foreignStops;
+    }
     status_.state = state;
     status_.valid = true;
     const bool halting = halt_ && state == halt_->movement;  // may still be the movement before the key

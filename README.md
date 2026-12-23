@@ -110,7 +110,7 @@ After the restart, the new firmware is on trial. It stays once Matter has starte
 
 ## Log
 
-`http://<board ip>/log` shows the last 16 kB of warnings, errors and messages of the door, the bus and updates. Everybody in the network can read it; the setup code and the Wi-Fi password are not in it. The log survives a crash or an update, but not a power cut.
+`http://<board ip>/log` shows the last 6 kB of warnings, errors and messages of the door, the bus and updates. Everybody in the network can read it; the setup code and the Wi-Fi password are not in it. The log survives a crash or an update, but not a power cut.
 
 The last crash stays until the next one, also without power. This turns its backtrace into lines of code, with the `.elf` of exactly that build (keep `build/hoermann-matter.elf` of what is installed in the drive):
 

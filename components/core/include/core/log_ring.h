@@ -7,7 +7,7 @@
 
 // No constructor: it would clear what survived.
 struct LogRing {
-    static constexpr size_t kSize = 16384;
+    static constexpr size_t kSize = 6144;
 
     uint32_t magic;
     uint32_t written;  // in total since the last clear
@@ -22,3 +22,14 @@ struct LogRing {
 // Decides about a line as ESP_LOGx writes it: "W (1234) tag: text", maybe with a color in front.
 // Everything unknown stays out: Matter logs the setup code at every start.
 bool isLogWorthy(std::string_view line);
+
+// Sorts what the log function writes into the ring. Usually a whole line; only the Wi-Fi driver
+// writes its lines in parts.
+class LogLines {
+public:
+    // `task` tells the writers apart. `complete`: the text is a line, even without a line break.
+    void add(LogRing& ring, const void* task, std::string_view text, bool complete);
+
+private:
+    const void* open_ = nullptr;  // the task whose Wi-Fi line goes on
+};

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
-static constexpr uint32_t kMagic = 0x4C4F4732;
+static constexpr uint32_t kMagic = 0x4C4F4733;
 
 void LogRing::begin() {
     if (magic == kMagic) return;
@@ -30,9 +30,33 @@ size_t LogRing::read(uint32_t& pos, char* out, size_t max) const {
     return len;
 }
 
-bool isLogWorthy(std::string_view line) {
+static void skipColor(std::string_view& line) {
     if (!line.empty() && line[0] == '\033') line.remove_prefix(std::min(line.find('m'), line.size() - 1) + 1);
-    if (line.size() < 3 || line.substr(1, 2) != " (") return false;
+}
+
+static bool startsLine(std::string_view text) {
+    skipColor(text);
+    return text.size() >= 3 && text.substr(1, 2) == " (";
+}
+
+void LogLines::add(LogRing& ring, const void* task, std::string_view text, bool complete) {
+    complete = complete || (!text.empty() && text.back() == '\n');
+    while (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+
+    if (open_ != task || startsLine(text)) {
+        if (!isLogWorthy(text)) return;
+        if (open_) ring.append("\n");
+        open_ = nullptr;
+        if (text.find(") wifi:") == text.npos) complete = true;  // nobody else may go on unchecked
+    }
+    ring.append(text);
+    if (complete) ring.append("\n");
+    open_ = complete ? nullptr : task;
+}
+
+bool isLogWorthy(std::string_view line) {
+    skipColor(line);
+    if (!startsLine(line)) return false;
     if (line[0] == 'E' || line[0] == 'W') return true;
     if (line[0] != 'I') return false;
     const size_t tag = line.find(") ");

@@ -27,11 +27,11 @@
 
 static const char TAG[] = "log";
 
-static __NOINIT_ATTR LogRing ring;
+static RTC_NOINIT_ATTR LogRing ring; // same address in every build, so it also survives an update
 static std::mutex mutex; // for the ring and the line
 static char line[256];   // not on the stack: some tasks that log have little of it
 static vprintf_like_t console;
-static TaskHandle_t unfinished; // task whose line goes on: the Wi-Fi driver writes its lines in parts
+static LogLines lines;
 
 static void store(const char *prefix, const char *format, va_list args)
 {
@@ -42,27 +42,11 @@ static void store(const char *prefix, const char *format, va_list args)
         return;
     }
     len += text;
-    if (len >= sizeof(line)) { // cut off
+    const bool cut = len >= sizeof(line);
+    if (cut) {
         len = sizeof(line) - 1;
     }
-    const bool finished = *prefix || (len > 0 && line[len - 1] == '\n');
-    while (len > 0 && line[len - 1] == '\n') {
-        --len;
-    }
-    const TaskHandle_t task = xTaskGetCurrentTaskHandle();
-    if (*prefix || unfinished != task) {
-        if (!isLogWorthy({line, len})) {
-            return;
-        }
-        if (unfinished) {
-            ring.append("\n");
-        }
-    }
-    ring.append({line, len});
-    if (finished) {
-        ring.append("\n");
-    }
-    unfinished = finished ? nullptr : task;
+    lines.add(ring, xTaskGetCurrentTaskHandle(), {line, len}, *prefix || cut);
 }
 
 static int log_line(const char *format, va_list args)
@@ -124,8 +108,9 @@ void log_store_start()
 // only this summary leaves the board.
 static void send_last_crash(httpd_req_t *req, char *text, size_t size)
 {
-    esp_core_dump_summary_t crash;
-    if (esp_core_dump_get_summary(&crash) != ESP_OK) {
+    esp_core_dump_summary_t crash = {};
+    // The check first: a crash report cut off by a power failure would confuse the parser.
+    if (esp_core_dump_image_check() != ESP_OK || esp_core_dump_get_summary(&crash) != ESP_OK) {
         httpd_resp_sendstr_chunk(req, "last crash: none\n");
         return;
     }

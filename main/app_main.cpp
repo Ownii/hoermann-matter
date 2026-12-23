@@ -53,7 +53,7 @@ static void on_matter_event(const chip::DeviceLayer::ChipDeviceEvent *event, int
 {
     using namespace chip::DeviceLayer;
     if (event->Type == DeviceEventType::kServerReady) { // initialized and listening on the network
-        ota_note_matter(true);
+        ota_note_matter_ready();
     } else if (event->Type == DeviceEventType::kWiFiConnectivityChange) {
         if (event->WiFiConnectivityChange.Result == kConnectivity_Lost) { // IPv4_Lost comes 2 min later
             ota_note_wifi(false);

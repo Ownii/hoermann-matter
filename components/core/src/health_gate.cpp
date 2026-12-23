@@ -8,7 +8,7 @@ static constexpr uint32_t kHealthyMs = 60000;
 Verdict Trial::update(bool healthy, uint32_t nowMs) {
     if (!healthy) {
         healthyMs_.reset();
-        if (nowMs - startMs_ >= kLimitMs) failed_ = true;
+        if (nowMs >= kLimitMs) failed_ = true;
     } else if (!healthyMs_) {
         healthyMs_ = nowMs;
     }

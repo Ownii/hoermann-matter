@@ -8,6 +8,7 @@ void ota_start();
 // Call at the end of app_main(). A new image is only kept if start-up gets this far.
 void ota_server_start();
 
-// A new image is only kept once both stay up.
+// A new image is only kept once Matter has started and while Wi-Fi is up. A later failure of Matter
+// is not noticed.
 void ota_note_wifi(bool up);
-void ota_note_matter(bool up);
+void ota_note_matter_ready();

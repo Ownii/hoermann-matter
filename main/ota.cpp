@@ -21,9 +21,6 @@
 static constexpr char TAG[] = "ota";
 
 static constexpr gpio_num_t kBootButton = GPIO_NUM_0;
-// Assumption about the drive: how long the bus may be quiet in standby. A longer gap interrupts the
-// healthy minute and can roll back a good image - measure the longest one and adjust.
-static constexpr uint32_t kBusTimeoutMs = 30000;
 static constexpr uint32_t kRetryMs = 10000; // after a restart or a flash write that did not work
 // A client that sends very slowly must not block the server for ever. --max-time in
 // tools/ota_push.sh is a bit longer, so that the answer arrives.
@@ -34,7 +31,7 @@ static constexpr uint32_t kSectorPauseMs = 100;
 static constexpr size_t kSectorSize = 4096;
 
 static std::atomic<bool> wifi_up{false};
-static std::atomic<bool> matter_up{false};
+static std::atomic<bool> matter_ready{false};
 static std::atomic<bool> server_up{false};
 static std::atomic<bool> on_trial{false};      // new image, not yet marked valid
 static std::atomic<bool> update_ready{false};  // the next restart boots the uploaded image
@@ -48,17 +45,15 @@ static bool door_busy()
 
 static ota::Verdict trial_verdict(uint32_t now_ms)
 {
-    static ota::Trial trial(0); // began with the boot
-    const bool bus_up = with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
-        return engine.status().valid && now_ms - engine.status().lastFrameMs < kBusTimeoutMs;
-    });
+    static ota::Trial trial;
+    const bool bus_up = with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return engine.busAlive(now_ms); });
     // Without the server, only USB could replace the image.
-    const bool healthy = wifi_up && matter_up && bus_up && server_up;
+    const bool healthy = wifi_up && matter_ready && bus_up && server_up;
     static uint32_t logged_ms = 0;
     if (now_ms - logged_ms >= 10000) {
         logged_ms = now_ms;
         ESP_LOGW(TAG, "new firmware on trial: wifi %d, matter %d, bus %d, server %d", wifi_up.load(),
-                 matter_up.load(), bus_up, server_up.load());
+                 matter_ready.load(), bus_up, server_up.load());
     }
     return trial.update(healthy, now_ms);
 }
@@ -143,9 +138,9 @@ void ota_note_wifi(bool up)
     wifi_up = up;
 }
 
-void ota_note_matter(bool up)
+void ota_note_matter_ready()
 {
-    matter_up = up;
+    matter_ready = true;
 }
 
 struct Answer {

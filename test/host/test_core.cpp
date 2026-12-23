@@ -1046,6 +1046,21 @@ static void door_busy_ends_without_reports() {
     CHECK(!moving.doorBusy(61000));
 }
 
+static void bus_alive_until_30s_of_silence() {
+    hcp::Engine e;
+    CHECK(!e.busAlive(0));  // never heard
+    poll(e, 1000);
+    CHECK(!e.busAlive(1000));  // polls alone do not tell the door state
+    broadcast(e, 0, 0x40, 2000);
+    CHECK(e.busAlive(2000));
+    CHECK(e.busAlive(31999));
+    CHECK(!e.busAlive(32000));
+
+    broadcast(e, 0, 0x40, 0u - 10000u);
+    CHECK(e.busAlive(19999));  // the clock wrapped
+    CHECK(!e.busAlive(20000));
+}
+
 static void hold_button_fires_once_after_10s() {
     HoldButton button;
     CHECK(!button.held(false, 1000));
@@ -1195,13 +1210,12 @@ static void busy_limit_restarts_with_each_break() {
     CHECK(limit.blocks(true, 598000));
 }
 
-// Runs a trial that starts at startMs. healthy(t) is asked every 100 ms, t = time since the start.
-// Returns the time of the verdict, 0 if none within 10 min.
+// Asks healthy(t) every 100 ms. Returns the time of the verdict, 0 if none within 10 min.
 template <class F>
-static uint32_t runTrial(uint32_t startMs, ota::Verdict expected, F healthy) {
-    ota::Trial trial(startMs);
+static uint32_t runTrial(ota::Verdict expected, F healthy) {
+    ota::Trial trial;
     for (uint32_t t = 100; t < 600000; t += 100) {
-        const ota::Verdict verdict = trial.update(healthy(t), startMs + t);
+        const ota::Verdict verdict = trial.update(healthy(t), t);
         if (verdict == ota::Verdict::Wait) continue;
         CHECK(verdict == expected);
         return t;
@@ -1211,21 +1225,19 @@ static uint32_t runTrial(uint32_t startMs, ota::Verdict expected, F healthy) {
 
 static void trial_verdicts() {
     using ota::Verdict;
-    for (uint32_t start : {0u, 0u - 30000u, 0u - 200000u, 0u - 310000u}) {  // the clock wraps on the way
-        CHECK(runTrial(start, Verdict::MarkValid, [](uint32_t t) { return t >= 10000; }) == 70000);
-        CHECK(runTrial(start, Verdict::Rollback, [](uint32_t) { return false; }) == 300000);
-        // An interruption starts the 60 s again.
-        CHECK(runTrial(start, Verdict::MarkValid, [](uint32_t t) { return t >= 10000 && t != 60000; }) == 120100);
-        // Healthy at the limit: may finish, but not after another interruption.
-        CHECK(runTrial(start, Verdict::MarkValid, [](uint32_t t) { return t >= 299900; }) == 359900);
-        CHECK(runTrial(start, Verdict::Rollback, [](uint32_t t) { return t >= 299900 && t != 320000; }) == 320000);
-        CHECK(runTrial(start, Verdict::Rollback, [](uint32_t t) { return t > 300000; }) == 300000);
-    }
+    CHECK(runTrial(Verdict::MarkValid, [](uint32_t t) { return t >= 10000; }) == 70000);
+    CHECK(runTrial(Verdict::Rollback, [](uint32_t) { return false; }) == 300000);
+    // An interruption starts the 60 s again.
+    CHECK(runTrial(Verdict::MarkValid, [](uint32_t t) { return t >= 10000 && t != 60000; }) == 120100);
+    // Healthy at the limit: may finish, but not after another interruption.
+    CHECK(runTrial(Verdict::MarkValid, [](uint32_t t) { return t >= 299900; }) == 359900);
+    CHECK(runTrial(Verdict::Rollback, [](uint32_t t) { return t >= 299900 && t != 320000; }) == 320000);
+    CHECK(runTrial(Verdict::Rollback, [](uint32_t t) { return t > 300000; }) == 300000);
 }
 
 // The rollback may have to wait for the door.
 static void trial_rollback_is_final() {
-    ota::Trial trial(0);
+    ota::Trial trial;
     CHECK(trial.update(false, 300000) == ota::Verdict::Rollback);
     CHECK(trial.update(true, 300100) == ota::Verdict::Rollback);
     CHECK(trial.update(true, 400000) == ota::Verdict::Rollback);
@@ -1301,6 +1313,7 @@ int main() {
     door_busy_from_command_to_end_of_movement();
     door_busy_with_full_open_sent();
     door_busy_ends_without_reports();
+    bus_alive_until_30s_of_silence();
     hold_button_fires_once_after_10s();
     hold_button_restarts_on_release();
     hold_button_ignores_line_stuck_since_boot();

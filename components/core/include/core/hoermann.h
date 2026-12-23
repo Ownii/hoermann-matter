@@ -51,6 +51,8 @@ public:
     // The door moves or is about to: a command waits, or its movement is not reported yet. A restart
     // would now lose a stop or a partial target.
     bool doorBusy(uint32_t nowMs);
+    // The door state is known and the drive still talks.
+    bool busAlive(uint32_t nowMs) const;
 
 private:
     struct Press {

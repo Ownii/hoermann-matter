@@ -56,21 +56,12 @@ make fw
 tools/ota_push.sh <board ip>            # or: tools/ota_push.sh <board ip> build-sim/hoermann-matter.bin
 ```
 
-This takes roughly a minute. There is no password; the board checks the signature. Older signed images are accepted too. A refused or broken upload changes nothing, just try again:
+This takes roughly a minute. There is no password; the board checks the signature. Older signed images are accepted too. The board answers with what happened: `200` means installed, any other answer means that nothing changed, so just try again. It restarts as soon as the door stands (if it reports a movement for 5 minutes without a break, it no longer waits).
 
-| Answer | Meaning |
-|---|---|
-| `200` | Installed. The board restarts as soon as the door stands (if it reports a movement for 5 minutes without a break, it no longer waits). |
-| `409` | Not now: the door moves or has just got a command, the running firmware is still on trial, or an installed update waits for its restart. The text says which. |
-| `408` | The upload took longer than 10 minutes. |
-| `413` | `Content-Length` is missing, or the file is larger than the slot (1.9 MB). |
-| `400` | Upload incomplete, not a firmware image, damaged, or not signed with the key of this board. |
-
-After the restart, the new firmware is on trial. It stays once Wi-Fi, Matter, the bus to the drive and the update server have all run for a minute without a break. If that minute has not begun within 5 minutes or is interrupted after that, or if the firmware crashes, hangs or loses power during the trial, the board goes back to the previous firmware. Pairing and Wi-Fi data are kept either way.
+After the restart, the new firmware is on trial. It stays once Matter has started and Wi-Fi, the bus to the drive and the update server have been up for a minute without a break. If that minute has not begun within 5 minutes or is interrupted after that, or if the firmware crashes, hangs or loses power during the trial, the board goes back to the previous firmware. Pairing and Wi-Fi data are kept either way.
 
 - **Without a drive, the normal firmware goes back after 5 minutes**, because the bus is down. On the desk, install the `make fw-sim` image and run the simulator, or flash over USB: such an image is not on trial.
-- The `fw-sim` image does not work in the drive. If you install it there by mistake, it goes back by itself.
-- Log (`ota:`): `new firmware on trial: wifi 1, matter 1, bus 0, server 1` shows what is missing (0), then `new firmware works, keeping it` or `new firmware does not work, going back to the previous one`.
+- During the trial, the log (`ota:`) shows what is up (1) and what is missing (0), and then the result.
 
 ## Factory reset
 

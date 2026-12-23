@@ -12,13 +12,10 @@ enum class Verdict { Wait, MarkValid, Rollback };
 // does not. The first 60 s have to begin within 300 s. After that, any break is a rollback.
 class Trial {
 public:
-    explicit Trial(uint32_t startMs) : startMs_(startMs) {}
-
-    // Call regularly. A rollback is final.
+    // Call regularly, nowMs = time since boot. A rollback is final.
     Verdict update(bool healthy, uint32_t nowMs);
 
 private:
-    uint32_t startMs_;
     std::optional<uint32_t> healthyMs_;  // healthy since then
     bool failed_ = false;
 };

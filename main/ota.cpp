@@ -21,7 +21,9 @@
 static constexpr char TAG[] = "ota";
 
 static constexpr gpio_num_t kBootButton = GPIO_NUM_0;
-static constexpr uint32_t kBusTimeoutMs = 10000;
+// Assumption about the drive: how long the bus may be quiet in standby. A longer gap interrupts the
+// healthy minute and can roll back a good image - measure the longest one and adjust.
+static constexpr uint32_t kBusTimeoutMs = 30000;
 static constexpr uint32_t kRetryMs = 10000; // after a restart or a flash write that did not work
 // A client that sends very slowly must not block the server for ever. --max-time in
 // tools/ota_push.sh is a bit longer, so that the answer arrives.
@@ -71,21 +73,17 @@ static void keep_firmware()
     on_trial = false;
 }
 
+// The image is still pending, so the bootloader marks it as aborted and starts the previous one. If
+// that is damaged, the bootloader starts this one again, no longer on trial: uploads work then.
+// esp_ota_mark_app_invalid_rollback_and_reboot() would first check the previous image here, and stay
+// in this one if that fails, for example because it uses up the memory.
 static void roll_back()
 {
     ESP_LOGE(TAG, "new firmware does not work, going back to the previous one");
-    const esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot(); // returns only on failure
-    if (err == ESP_ERR_OTA_ROLLBACK_FAILED && wifi_up && server_up) {
-        // On trial, it would refuse the upload that could replace it.
-        ESP_LOGE(TAG, "the previous firmware is damaged, keeping the new one: upload a working one");
-        keep_firmware();
-    } else {
-        ESP_LOGE(TAG, "rollback failed: %s", esp_err_to_name(err));
-    }
+    esp_restart();
 }
 
-// Everything that restarts the board, and the trial of a new image. Not in the esp_timer task: a
-// rollback checks the signature of the previous image, which takes time and stack.
+// Everything that restarts the board, and the trial of a new image.
 static void supervisor_task(void *)
 {
     HoldButton button;
@@ -136,7 +134,7 @@ void ota_start()
     config.pull_up_en = GPIO_PULLUP_ENABLE;
     ESP_ERROR_CHECK(gpio_config(&config));
 
-    const BaseType_t created = xTaskCreate(supervisor_task, "supervisor", 8192, nullptr, 2, nullptr);
+    const BaseType_t created = xTaskCreate(supervisor_task, "supervisor", 4096, nullptr, 2, nullptr);
     ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
 

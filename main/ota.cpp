@@ -262,7 +262,7 @@ void ota_server_start()
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.task_priority = 1; // like Matter
     config.stack_size = 8192; // for the signature check
-    config.recv_wait_timeout = 10;
+    config.recv_wait_timeout = 30; // a weak Wi-Fi in the garage must not end an upload
     config.lru_purge_enable = true; // connections of vanished clients must not block the next upload
 
     httpd_uri_t upload = {};

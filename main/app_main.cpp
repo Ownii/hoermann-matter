@@ -6,6 +6,7 @@
 #include <esp_log.h>
 #include <esp_matter.h>
 #include <esp_matter_console.h>
+#include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <linenoise/linenoise.h>
@@ -80,6 +81,10 @@ static void on_matter_event(const chip::DeviceLayer::ChipDeviceEvent *event, int
         ota_note_matter_ready();
     } else if (event->Type == DeviceEventType::kFabricRemoved) { // already out of the fabric table
         reopen_pairing_window();
+    } else if (event->Type == DeviceEventType::kBLEDeinitialized) { // paired: until the next restart
+        // Mains powered. Power saving costs seconds at times, but Wi-Fi needs it next to Bluetooth.
+        const esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
+        ESP_LOGI("app", "Bluetooth is off, Wi-Fi power saving off: %s", esp_err_to_name(err));
     } else if (event->Type == DeviceEventType::kWiFiConnectivityChange) {
         if (event->WiFiConnectivityChange.Result == kConnectivity_Lost) { // IPv4_Lost comes 2 min later
             ota_note_wifi(false);

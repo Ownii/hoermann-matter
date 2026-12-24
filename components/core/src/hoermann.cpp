@@ -21,9 +21,16 @@ constexpr uint8_t kBroadcast = 0;
 constexpr uint16_t kCommandAddr = 0x9C41;
 constexpr uint16_t kStatusAddr = 0x9D31;
 constexpr uint16_t kReadAddr = 0x9CB9;
-constexpr uint16_t kCommandRegCount = 3;
+constexpr uint16_t kCommandRegCount = 16;  // 3 are known to be used
 constexpr uint16_t kStatusRegCount = 9;
 constexpr uint16_t kReadRegCount = 8;
+// Low byte of the first command register, what the drive wants
+constexpr uint8_t kTransfer = 0x04;
+constexpr uint8_t kPauseConfirmed = 0x19;  // high byte of the second register of a transfer
+// Low byte of the second read register, the kind of answer
+constexpr uint16_t kStatusAnswer = 0x0001;
+constexpr uint16_t kPauseAnswer = 0x0029;
+constexpr uint16_t kAckAnswer = 0x00FD;
 constexpr uint16_t kBusScan[] = {0x0000, 0x0005, 0x0430, 0x10FF, 0xA845};
 constexpr uint32_t kKeyPressMs = 100;
 
@@ -116,19 +123,31 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
 
         // The read block is prepared first, then the write ORs counter and command into it.
         uint16_t readRegs[kReadRegCount] = {};
+        bool transfer = false;
         if (readStart == kReadAddr && writeStart == kCommandAddr) {
             if (writeQty == 2 && readQty == kReadRegCount) {  // command poll
-                readRegs[1] = 0x0001;
-                fillCommandRegs(readRegs, nowMs);
+                if (pausing_ && !running_) {
+                    readRegs[1] = kPauseAnswer;
+                    readRegs[2] = kSlaveId;
+                } else {
+                    readRegs[1] = kStatusAnswer;
+                    fillCommandRegs(readRegs, nowMs);
+                }
+            } else if (writeQty >= 3 && frame[12] == kTransfer) {
+                transfer = true;
+                if (frame[13] == kPauseConfirmed) {
+                    readRegs[1] = kAckAnswer;
+                    if (pausing_ && word(frame + 14) == kSlaveId) pauseConfirmed_ = true;
+                }
             } else if (writeQty == 2 && readQty == 2) {  // empty poll
                 readRegs[0] = 0x0004;
-            } else if (writeQty == kCommandRegCount && readQty == std::size(kBusScan)) {
+            } else if (writeQty == 3 && readQty == std::size(kBusScan)) {
                 std::copy(std::begin(kBusScan), std::end(kBusScan), readRegs);
             }
         }
         if (writeStart == kCommandAddr) {  // high byte: counter, low byte: command
             const uint16_t value = word(frame + 11);
-            readRegs[0] |= value & 0xFF00;
+            readRegs[0] |= value & (transfer ? 0x7F00 : 0xFF00);  // top bit: part of a longer transfer
             readRegs[1] |= (value & 0x00FF) << 8;
         }
         noteGoodFrame(nowMs);
@@ -315,11 +334,25 @@ void Engine::doorKeySent(uint32_t nowMs) {
     }
 }
 
-void Engine::open(uint32_t nowMs) { door_ = {&kOpenKey, nowMs}; }
+void Engine::pause() {
+    door_ = {};
+    light_.reset();
+    pausing_ = true;
+    pauseConfirmed_ = false;
+}
 
-void Engine::close(uint32_t nowMs) { door_ = {&kCloseKey, nowMs}; }
+void Engine::resume() { pausing_ = pauseConfirmed_ = false; }
+
+void Engine::open(uint32_t nowMs) {
+    if (!pausing_) door_ = {&kOpenKey, nowMs};
+}
+
+void Engine::close(uint32_t nowMs) {
+    if (!pausing_) door_ = {&kCloseKey, nowMs};
+}
 
 void Engine::stop(uint32_t nowMs) {
+    if (pausing_) return;
     door_ = {};
     if (start_ || isMoving(status_.state) || !status_.valid) door_ = {&kImpulseKey, nowMs};
 }
@@ -328,6 +361,7 @@ void Engine::setPosition(int percentOpen, uint32_t nowMs) {
     // The first and last segments are inconsistent on Promatic4, so drive to the end stop there.
     if (percentOpen <= 5) return close(nowMs);
     if (percentOpen >= 95) return open(nowMs);
+    if (pausing_) return;
 
     door_ = {};
     if (!status_.valid) return;  // direction unknown
@@ -338,7 +372,7 @@ void Engine::setPosition(int percentOpen, uint32_t nowMs) {
 }
 
 void Engine::setLight(bool on, uint32_t nowMs) {
-    if (!status_.valid) return;
+    if (!status_.valid || pausing_) return;
     light_ = {on, nowMs};  // dropped before sending if the lamp is already as wanted
 }
 

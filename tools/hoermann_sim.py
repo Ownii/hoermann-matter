@@ -4,7 +4,7 @@
   tools/hoermann_sim.py --host build-host/hcp_host
   uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem101
 
-Interactive: remote open|close|stop, light, quiet <seconds>, q
+Interactive: remote open|close|stop, light, quiet <seconds>, power, q
 Needs Python >= 3.10.
 """
 import argparse
@@ -22,7 +22,9 @@ TICK_S = 0.05
 REPLY_TIMEOUT_S = 0.5
 RUN_DOWN_S = 0.3  # from a stop or reversal to the standing door, at half speed
 START_DELAY_S = 0.2
-HELP = "commands: remote open|close|stop, light, quiet <seconds>, q"
+MAX_MISSES = 5  # unanswered polls in a row until the drive drops the device; the real number is unknown
+PAUSE_POLL_S = 1  # how often it asks a paused device; unknown as well
+HELP = "commands: remote open|close|stop, light, quiet <seconds>, power, q"
 
 OPENING, CLOSING, OPEN, CLOSED, STOPPED = 0x01, 0x02, 0x20, 0x40, 0x00
 LOG = re.compile(r"[EWI] \(\d+\) (ota|hcp|app|door|log): .*")  # our tags; Matter logs far too much
@@ -245,7 +247,14 @@ class Master:
         self.quiet_until = 0.0
         self.answering = True
         self.shown = None
-        self.request(SLAVE, 0x17, words(READ_ADDR, 5, COMMAND_ADDR, 3) + b"\x06" + words(0, 0, 0))  # bus scan
+        self.power_cycle()
+
+    def power_cycle(self):
+        self.misses = None  # counted from the first answer on
+        self.dropped = False
+        self.paused = False
+        self.next_poll = 0.0
+        self.request(SLAVE, 0x17, words(READ_ADDR, 5, COMMAND_ADDR, 3) + b"\x06" + words(2, 0, 0))  # bus scan
 
     def request(self, address, function, payload):
         """Sends a frame, returns the reply without CRC, None if there is none or it is broken."""
@@ -270,13 +279,40 @@ class Master:
 
     def poll_command(self):
         self.counter = (self.counter + 1) & 0xFF
-        reply = self.request(SLAVE, 0x17, words(READ_ADDR, 8, COMMAND_ADDR, 2) + b"\x04" + words(self.counter << 8, 0))
-        if reply and len(reply) == 3 + 16:
-            self.drive.press(int.from_bytes(reply[7:9], "big"), int.from_bytes(reply[9:11], "big"))
+        reply = self.request(SLAVE, 0x17, words(READ_ADDR, 8, COMMAND_ADDR, 2) + b"\x04" + words(self.counter << 8 | 3, 0))
+        if not reply or len(reply) != 3 + 16:
+            if self.misses is not None and not self.paused:
+                self.misses += 1
+                if self.misses >= MAX_MISSES:
+                    self.dropped = True
+                    print("drive: drops the device, only `power` brings it back", flush=True)
+            return
+        self.misses = 0
+        kind, reg2, reg3 = reply[6], int.from_bytes(reply[7:9], "big"), int.from_bytes(reply[9:11], "big")
+        if kind == 0x29 and reg2 == SLAVE:
+            self.confirm_pause()
+        elif self.paused:
+            self.paused = False
+            print("drive: the device is back", flush=True)
+        if kind == 0x01:
+            self.drive.press(reg2, reg3)
+
+    def confirm_pause(self):
+        if self.paused:
+            return
+        transfer = words(self.counter << 8 | 4, 0x1900, SLAVE << 8)
+        reply = self.request(SLAVE, 0x17, words(READ_ADDR, 2, COMMAND_ADDR, 3) + b"\x06" + transfer)
+        if reply and reply[5:7] == b"\x04\xfd":
+            self.paused = True
+            print("drive: agrees to a pause", flush=True)
 
     def tick(self):
         self.drive.advance()
-        if time.monotonic() >= self.quiet_until:
+        if self.paused:
+            if time.monotonic() >= self.next_poll:
+                self.next_poll = time.monotonic() + PAUSE_POLL_S
+                self.poll_command()
+        elif time.monotonic() >= self.quiet_until and not self.dropped:
             self.frames += 1
             if self.frames % 2:
                 self.send_status()
@@ -301,6 +337,8 @@ class Master:
                 self.drive.stop()
             case ["light"]:
                 self.drive.toggle_light()
+            case ["power"]:
+                self.power_cycle()
             case ["quiet", seconds]:
                 try:
                     self.quiet_until = time.monotonic() + float(seconds)

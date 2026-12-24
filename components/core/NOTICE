@@ -1,6 +1,8 @@
 The HCP protocol implementation in this component is ported from esphome-hcpbridge
 (https://github.com/14yannick/esphome-hcpbridge).
 Credits to https://github.com/Gifford47/HCPBridgeMqtt for the initial code base.
+The pause handshake follows RaHehl's description and code in
+https://github.com/14yannick/esphome-hcpbridge/pull/22.
 
 MIT License
 

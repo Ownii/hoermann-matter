@@ -168,6 +168,34 @@ class SimE2E(unittest.TestCase):
         self.cmd("open")  # control: the bus is back, so this one arrives
         self.assertTrue(self.until(lambda: self.drive.moving, 1), "bus did not resume")
 
+    def test_silent_device_is_dropped(self):
+        self.run_for(0.3)
+        with mock.patch.object(self.master, "link", CannedLink([])):
+            self.run_for(1.5)
+        self.assertTrue(self.master.dropped)
+        self.cmd("open")
+        self.run_for(1)
+        self.assertEqual(self.drive.position, 0)
+        self.master.command("power")
+        self.cmd("open")
+        self.assertTrue(self.until(lambda: self.drive.position > 0, 1))
+
+    def test_paused_device_may_be_silent(self):
+        self.run_for(0.3)
+        self.cmd("pause")
+        self.assertTrue(self.until(lambda: self.master.paused, 1))
+        self.assertEqual(self.state()["paused"], "1")
+        self.cmd("open")  # ignored, also later
+        with mock.patch.object(self.master, "link", CannedLink([])):
+            self.run_for(6 * 1.1)
+        self.assertFalse(self.master.dropped)
+        self.cmd("resume")
+        self.assertTrue(self.until(lambda: not self.master.paused, 2))
+        self.run_for(0.5)
+        self.assertEqual(self.drive.position, 0)
+        self.cmd("open")
+        self.assertTrue(self.until(lambda: self.drive.position > 0, 1))
+
     def test_console_noise_is_skipped(self):
         link = CannedLink(["I (12) log: HCP> not this\n", "HCP> 0a0b\r\n"])
         self.assertEqual(exchange(link, "hcp 00", "HCP> "), "0a0b")

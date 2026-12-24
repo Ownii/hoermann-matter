@@ -1331,6 +1331,50 @@ static void log_cut_line_opens_nothing() {
     CHECK(readAll(ring, 64).find("SECRET") == std::string::npos);
 }
 
+static Regs statusPoll(hcp::Engine& e, uint16_t counter, uint32_t now) {
+    return regs(send(e, readWrite(2, 8, {static_cast<uint16_t>(counter << 8 | 0x03), 0}), now));
+}
+
+static void pause_handshake() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x40, 0);
+    CHECK(statusPoll(e, 1, 10) == (Regs{0x0100, 0x0301, 0, 0, 0, 0, 0, 0}));
+    // Nobody asked for a pause: acknowledged, but no pause.
+    CHECK(regs(send(e, readWrite(2, 2, {0x0204, 0x1900, 0x0200}), 20)) == (Regs{0x0200, 0x04FD}));
+    CHECK(!e.paused());
+
+    e.open(30);  // waiting, must not go out later
+    e.pause();
+    e.close(35);
+    e.stop(35);
+    e.setPosition(50, 35);
+    e.setLight(true, 35);
+    CHECK(statusPoll(e, 5, 40) == (Regs{0x0500, 0x0329, 0x0002, 0, 0, 0, 0, 0}));
+    CHECK(!e.paused());
+    send(e, readWrite(2, 2, {0x0604, 0x1900, 0x0300}), 50);  // for another device
+    CHECK(!e.paused());
+    CHECK(regs(send(e, readWrite(2, 2, {0x8704, 0x1900, 0x0200}), 60)) == (Regs{0x0700, 0x04FD}));
+    CHECK(e.paused());
+    CHECK(statusPoll(e, 8, 70)[1] == 0x0329);  // still, if it asks
+
+    e.resume();
+    CHECK(!e.paused());
+    CHECK(statusPoll(e, 9, 80) == (Regs{0x0900, 0x0301, 0, 0, 0, 0, 0, 0}));
+    e.open(90);
+    CHECK(statusPoll(e, 10, 100)[2] == 0x0210);
+}
+
+static void pause_lets_a_key_press_end() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x40, 0);
+    e.setLight(true, 0);
+    CHECK(statusPoll(e, 1, 10)[2] == 0x0100);
+    e.pause();
+    CHECK(statusPoll(e, 2, 50)[1] == 0x0301);
+    CHECK(statusPoll(e, 3, 150)[2] == 0x0800);
+    CHECK(statusPoll(e, 4, 200)[1] == 0x0329);
+}
+
 static void gaps_measured() {
     hcp::Engine e;
     broadcast(e, 0, 0x40, 5000);
@@ -1388,6 +1432,8 @@ int main() {
     log_cut_line_opens_nothing();
     foreign_stop_counted();
     gaps_measured();
+    pause_handshake();
+    pause_lets_a_key_press_end();
     crc_known_vector();
     bad_crc_ignored();
     other_address_ignored();

@@ -56,6 +56,12 @@ public:
     // The door moves or is about to: a command waits, or its movement is not reported yet. A restart
     // would now lose a stop or a partial target.
     bool doorBusy(uint32_t nowMs);
+    // Before the bus goes unanswered for a while (flash writes, restart). The drive counts missing
+    // replies and drops the device until its next power cycle, unless it agreed to a pause. Drops
+    // waiting commands and ignores new ones until resume().
+    void pause();
+    bool paused() const { return pauseConfirmed_; }  // the drive agreed
+    void resume();
     // The door state is known and the drive still talks.
     bool busAlive(uint32_t nowMs) const;
 
@@ -93,6 +99,8 @@ private:
     bool expectedLight(uint32_t nowMs) const;
 
     Status status_;
+    bool pausing_ = false;
+    bool pauseConfirmed_ = false;
     const Command* running_ = nullptr;  // start sent, end outstanding
     uint32_t pressedAtMs_ = 0;
 

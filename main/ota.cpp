@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cinttypes>
+#include <cstring>
 #include <optional>
 
 #include <driver/gpio.h>
@@ -27,10 +28,9 @@ static constexpr uint32_t kRetryMs = 10000; // after a restart or a flash write 
 // A client that sends very slowly must not block the server for ever. --max-time in
 // tools/ota_push.sh is a bit longer, so that the answer arrives.
 static constexpr int64_t kMaxUploadUs = 600 * 1000000LL;
-// Each flash sector stalls both cores for about 50 ms, and replies to the drive are late. The pause
-// lets the drive get proper replies in between. Assumption about the drive - measure and adjust.
-static constexpr uint32_t kSectorPauseMs = 100;
 static constexpr size_t kSectorSize = 4096;
+static constexpr uint32_t kPauseTimeoutMs = 3000; // the drive asks several times a second
+static constexpr uint32_t kBusGapMs = 40;         // no frame for this long: none is under way
 
 static std::atomic<bool> wifi_up{false};
 static std::atomic<bool> matter_ready{false};
@@ -104,6 +104,34 @@ static void roll_back()
     esp_restart();
 }
 
+// Flash writes stall both cores, a restart takes seconds: the bus would go unanswered, and the drive
+// would drop the board until its next power cycle. So ask it for a pause first.
+static bool leave_bus()
+{
+    if (with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return engine.paused() || !engine.busAlive(now_ms); })) {
+        return true; // known already, or nobody there
+    }
+    with_hcp([](hcp::Engine &engine, uint32_t) { engine.pause(); });
+    for (uint32_t waited_ms = 0; waited_ms < kPauseTimeoutMs; waited_ms += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        if (with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
+                return engine.paused() && now_ms - engine.status().lastFrameMs >= kBusGapMs;
+            })) {
+            ESP_LOGI("hcp", "the drive agreed to a pause");
+            return true;
+        }
+    }
+    const bool agreed = with_hcp([](hcp::Engine &engine, uint32_t) { return engine.paused(); });
+    ESP_LOG_LEVEL(agreed ? ESP_LOG_INFO : ESP_LOG_WARN, "hcp", "the drive %s to a pause",
+                  agreed ? "agreed, but goes on asking," : "did not agree");
+    return agreed;
+}
+
+static void return_to_bus()
+{
+    with_hcp([](hcp::Engine &engine, uint32_t) { engine.resume(); });
+}
+
 // Everything that restarts the board, the trial of a new image, and the log of the bus.
 static void supervisor_task(void *)
 {
@@ -128,6 +156,9 @@ static void supervisor_task(void *)
         }
 
         attempt_ms = now_ms;
+        if (verdict != ota::Verdict::MarkValid || reset_requested || update_ready) {
+            leave_bus(); // restarts in any case
+        }
         if (reset_requested) {
             esp_matter::factory_reset(); // restarts from the Matter task
         } else if (update_ready) {
@@ -197,7 +228,7 @@ static Answer receive_image(httpd_req_t *req, esp_ota_handle_t ota)
         const size_t sector = received / kSectorSize;
         received += len;
         if (received / kSectorSize != sector) {
-            vTaskDelay(pdMS_TO_TICKS(kSectorPauseMs));
+            vTaskDelay(pdMS_TO_TICKS(10)); // the idle task needs time as well, else the watchdog bites
         }
     }
     return {};
@@ -217,6 +248,14 @@ static Answer install(httpd_req_t *req)
     const esp_partition_t *slot = esp_ota_get_next_update_partition(nullptr);
     if (req->content_len == 0 || req->content_len > slot->size) { // 0: also without Content-Length
         return {"413 Content Too Large", "Content-Length is missing or larger than the slot for the firmware"};
+    }
+
+    // The way out if a drive never agrees. It may then need a power cycle after the update.
+    char query[8] = "";
+    const bool force = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK && strcmp(query, "force") == 0;
+    if (!leave_bus() && !force) {
+        return_to_bus();
+        return {"503 Service Unavailable", "the drive did not agree to a pause: try again, or see --force in the README"};
     }
 
     esp_ota_handle_t ota;
@@ -243,6 +282,9 @@ static esp_err_t handle_upload(httpd_req_t *req)
     ESP_LOGI(TAG, "upload, %u bytes", static_cast<unsigned>(req->content_len));
     const Answer answer = install(req);
     const bool installed = answer.status[0] == '2';
+    if (!installed && !update_ready) {
+        return_to_bus();
+    }
     ESP_LOG_LEVEL(installed ? ESP_LOG_INFO : ESP_LOG_WARN, TAG, "%s: %s", answer.status, answer.text);
 
     char body[128];

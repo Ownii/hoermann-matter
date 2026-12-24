@@ -27,6 +27,8 @@ bool command(hcp::Engine& engine, const std::string& cmd) {
     else if (cmd == "close") engine.close(nowMs());
     else if (cmd == "stop") engine.stop(nowMs());
     else if (cmd.rfind("pos ", 0) == 0) engine.setPosition(std::atoi(cmd.c_str() + 4), nowMs());
+    else if (cmd == "pause") engine.pause();
+    else if (cmd == "resume") engine.resume();
     else if (cmd == "light on") engine.setLight(true, nowMs());
     else if (cmd == "light off") engine.setLight(false, nowMs());
     else return false;
@@ -45,9 +47,9 @@ int main() {
             std::puts("OK");
         } else if (line == "state") {
             const hcp::Status& s = engine.status();
-            std::printf("STATE pos=%ld target=%ld state=%s light=%d valid=%d\n",
+            std::printf("STATE pos=%ld target=%ld state=%s light=%d valid=%d paused=%d\n",
                         std::lround(s.currentPosition * 100), std::lround(s.targetPosition * 100), name(s.state),
-                        s.lightOn, s.valid);
+                        s.lightOn, s.valid, engine.paused());
         } else {
             std::printf("ERR %s\n", line.c_str());
         }

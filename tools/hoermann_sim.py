@@ -298,13 +298,12 @@ class Master:
             self.drive.press(reg2, reg3)
 
     def confirm_pause(self):
-        if self.paused:
-            return
         transfer = words(self.counter << 8 | 4, 0x1900, SLAVE << 8)
         reply = self.request(SLAVE, 0x17, words(READ_ADDR, 2, COMMAND_ADDR, 3) + b"\x06" + transfer)
         if reply and reply[5:7] == b"\x04\xfd":
+            if not self.paused:
+                print("drive: agrees to a pause", flush=True)
             self.paused = True
-            print("drive: agrees to a pause", flush=True)
 
     def tick(self):
         self.drive.advance()

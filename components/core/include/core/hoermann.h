@@ -60,7 +60,7 @@ public:
     // replies and drops the device until its next power cycle, unless it agreed to a pause. Drops
     // waiting commands and ignores new ones until resume().
     void pause();
-    bool paused() const { return pauseConfirmed_; }  // the drive agreed
+    bool paused() const { return pauseConfirmed_; }  // the drive agreed, and did not ask again since
     void resume();
     // The door state is known and the drive still talks.
     bool busAlive(uint32_t nowMs) const;
@@ -101,6 +101,7 @@ private:
     Status status_;
     bool pausing_ = false;
     bool pauseConfirmed_ = false;
+    bool afterPause_ = false;
     const Command* running_ = nullptr;  // start sent, end outstanding
     uint32_t pressedAtMs_ = 0;
 

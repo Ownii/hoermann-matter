@@ -100,7 +100,7 @@ make fw
 tools/ota_push.sh <board ip>            # or: tools/ota_push.sh <board ip> build-sim/hoermann-matter.bin
 ```
 
-Before the update, the board asks the drive for a pause: the drive would otherwise drop a device that does not answer, until its next power cycle. During the pause, commands from the apps are ignored; wall button and remote work. If the drive does not agree, nothing is installed. `tools/ota_push.sh --force ...` installs anyway; the drive may then need a power cycle.
+Before the update, the board asks the drive for a pause: the drive would otherwise drop a device that does not answer, until its next power cycle. During the pause, commands from the apps are ignored; wall button and remote work. If the drive does not agree, nothing is installed. `tools/ota_push.sh --force ...` installs anyway. The drive then probably drops the board, so the new firmware may pass its trial without the bus. Wait until the log says that it is kept, and only then switch the drive off and on: a power cycle during the trial brings back the previous firmware.
 
 This takes less than a minute. There is no password; the board checks the signature. Older signed images are accepted too. The board answers with what happened: `200` means installed, any other answer means that nothing changed, so just try again. It restarts as soon as the door stands (if it reports a movement for 5 minutes without a break, it no longer waits).
 

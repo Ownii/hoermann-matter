@@ -1356,12 +1356,44 @@ static void pause_handshake() {
     CHECK(regs(send(e, readWrite(2, 2, {0x8704, 0x1900, 0x0200}), 60)) == (Regs{0x0700, 0x04FD}));
     CHECK(e.paused());
     CHECK(statusPoll(e, 8, 70)[1] == 0x0329);  // still, if it asks
+    CHECK(!e.paused());                        // but then it has to agree again
+    for (uint16_t readQty : {2, 3, 8}) {
+        statusPoll(e, 9, 75);
+        CHECK(regs(send(e, readWrite(2, readQty, {0x0904, 0x1900, 0x0200, 0, 0, 0, 0, 0, 0}), 76))[1] == 0x04FD);
+        CHECK(e.paused());
+    }
 
     e.resume();
     CHECK(!e.paused());
     CHECK(statusPoll(e, 9, 80) == (Regs{0x0900, 0x0301, 0, 0, 0, 0, 0, 0}));
     e.open(90);
     CHECK(statusPoll(e, 10, 100)[2] == 0x0210);
+}
+
+// What the drive may send while it takes a device back. 0 is no defined kind of answer.
+static void unknown_shapes_get_a_defined_answer() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x40, 0);
+    e.open(0);
+    CHECK(regs(send(e, readWrite(2, 8, {0x0103, 0, 0}), 10))[1] == 0x0301);
+    CHECK(regs(send(e, readWrite(2, 5, {0x0103, 0}), 10))[1] == 0x0301);
+    CHECK(regs(send(e, readWrite(2, 8, {0x0102, 0}), 10)) == (Regs{0x0100, 0x0201, 0, 0, 0, 0, 0, 0}));
+    CHECK(regs(send(e, readWrite(2, 2, {0x0104, 0x0C00, 0}), 10)) == (Regs{0x0100, 0x04FE}));
+    CHECK(regs(send(e, readWrite(2, 8, {0x0104, 0}), 10))[1] == 0x04FE);
+    CHECK(statusPoll(e, 1, 20)[2] == 0x0210);  // none of them took the key
+}
+
+static void outdated_state_is_not_used_after_a_pause() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x40, 0);
+    e.pause();
+    statusPoll(e, 1, 10);
+    e.resume();
+    CHECK(!e.status().valid);
+    broadcast(e, 0, 0x40, 90000);
+    CHECK(e.status().valid && e.status().longestSilenceMs < 100);
+    broadcast(e, 0, 0x40, 90700);
+    CHECK(e.status().longestSilenceMs == 700);
 }
 
 static void pause_lets_a_key_press_end() {
@@ -1434,6 +1466,8 @@ int main() {
     gaps_measured();
     pause_handshake();
     pause_lets_a_key_press_end();
+    unknown_shapes_get_a_defined_answer();
+    outdated_state_is_not_used_after_a_pause();
     crc_known_vector();
     bad_crc_ignored();
     other_address_ignored();

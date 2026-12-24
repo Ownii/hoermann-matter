@@ -6,6 +6,7 @@
 #include <optional>
 
 #include <driver/gpio.h>
+#include <esp_attr.h>
 #include <esp_err.h>
 #include <esp_http_server.h>
 #include <esp_log.h>
@@ -36,13 +37,16 @@ static std::atomic<bool> wifi_up{false};
 static std::atomic<bool> matter_ready{false};
 static std::atomic<bool> server_up{false};
 static std::atomic<bool> on_trial{false};      // new image, not yet marked valid
+static std::atomic<bool> restarting{false};    // the supervisor left the bus for good
 static std::atomic<bool> update_ready{false};  // the next restart boots the uploaded image
 
 // At the limit, a partial target or a stop may get lost, and the drive runs to its end stop.
+static BusyLimit busy_limit; // guarded by with_hcp()
+
 static bool door_busy()
 {
-    static BusyLimit limit; // guarded by with_hcp()
-    return with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return limit.blocks(engine.doorBusy(now_ms), now_ms); });
+    return with_hcp(
+        [](hcp::Engine &engine, uint32_t now_ms) { return busy_limit.blocks(engine.doorBusy(now_ms), now_ms); });
 }
 
 // Logs when the bus comes up or goes down, and every minute while it is down.
@@ -70,11 +74,17 @@ static bool check_bus(uint32_t now_ms)
     return up;
 }
 
+// After a forced update the drive has probably dropped the board. It needs a power cycle, which would
+// end the trial, so that trial cannot wait for the bus. Survives the restart, not a power cycle.
+static constexpr uint32_t kBusOptional = 0x4E4F4255;
+static RTC_NOINIT_ATTR uint32_t next_trial;
+static bool bus_optional = false;
+
 static ota::Verdict trial_verdict(bool bus_up, uint32_t now_ms)
 {
     static ota::Trial trial;
     // Without the server, only USB could replace the image.
-    const bool healthy = wifi_up && matter_ready && bus_up && server_up;
+    const bool healthy = wifi_up && matter_ready && (bus_up || bus_optional) && server_up;
     static uint32_t logged_ms = 0;
     if (now_ms - logged_ms >= 10000) {
         logged_ms = now_ms;
@@ -104,32 +114,50 @@ static void roll_back()
     esp_restart();
 }
 
+enum class Leave { Agreed, Refused, DoorMoves };
+
 // Flash writes stall both cores, a restart takes seconds: the bus would go unanswered, and the drive
-// would drop the board until its next power cycle. So ask it for a pause first.
-static bool leave_bus()
+// would drop the board until its next power cycle. So ask it for a pause first. If it does not poll
+// at the moment, there is nothing to wait for, but it gets the same answer when it comes back.
+static Leave leave_bus(bool door_may_move)
 {
-    if (with_hcp([](hcp::Engine &engine, uint32_t now_ms) { return engine.paused() || !engine.busAlive(now_ms); })) {
-        return true; // known already, or nobody there
+    bool drive_asks = false;
+    const bool door_stands = with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
+        if (!door_may_move && busy_limit.blocks(engine.doorBusy(now_ms), now_ms)) {
+            return false;
+        }
+        drive_asks = engine.status().goodFrames > 0 && now_ms - engine.status().lastFrameMs < kPauseTimeoutMs;
+        engine.pause();
+        return true;
+    });
+    if (!door_stands) {
+        return Leave::DoorMoves;
     }
-    with_hcp([](hcp::Engine &engine, uint32_t) { engine.pause(); });
-    for (uint32_t waited_ms = 0; waited_ms < kPauseTimeoutMs; waited_ms += 10) {
+    bool agreed = !drive_asks;
+    for (uint32_t waited_ms = 0; drive_asks && waited_ms < kPauseTimeoutMs; waited_ms += 10) {
         vTaskDelay(pdMS_TO_TICKS(10));
-        if (with_hcp([](hcp::Engine &engine, uint32_t now_ms) {
-                return engine.paused() && now_ms - engine.status().lastFrameMs >= kBusGapMs;
-            })) {
-            ESP_LOGI("hcp", "the drive agreed to a pause");
-            return true;
+        bool gap = false;
+        const bool paused = with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
+            gap = now_ms - engine.status().lastFrameMs >= kBusGapMs;
+            return engine.paused();
+        });
+        agreed = agreed || paused;
+        if (paused && gap) {
+            break;
         }
     }
-    const bool agreed = with_hcp([](hcp::Engine &engine, uint32_t) { return engine.paused(); });
-    ESP_LOG_LEVEL(agreed ? ESP_LOG_INFO : ESP_LOG_WARN, "hcp", "the drive %s to a pause",
-                  agreed ? "agreed, but goes on asking," : "did not agree");
-    return agreed;
+    ESP_LOG_LEVEL(agreed ? ESP_LOG_INFO : ESP_LOG_WARN, "hcp", "%s",
+                  !drive_asks ? "going quiet, the drive does not ask" :
+                  agreed      ? "the drive agreed to a pause" :
+                                "the drive did not agree to a pause");
+    return agreed ? Leave::Agreed : Leave::Refused;
 }
 
 static void return_to_bus()
 {
-    with_hcp([](hcp::Engine &engine, uint32_t) { engine.resume(); });
+    if (!restarting) {
+        with_hcp([](hcp::Engine &engine, uint32_t) { engine.resume(); });
+    }
 }
 
 // Everything that restarts the board, the trial of a new image, and the log of the bus.
@@ -157,7 +185,8 @@ static void supervisor_task(void *)
 
         attempt_ms = now_ms;
         if (verdict != ota::Verdict::MarkValid || reset_requested || update_ready) {
-            leave_bus(); // restarts in any case
+            restarting = true;
+            leave_bus(true); // restarts in any case
         }
         if (reset_requested) {
             esp_matter::factory_reset(); // restarts from the Matter task
@@ -179,7 +208,10 @@ void ota_start()
     esp_ota_img_states_t state;
     // An image flashed over USB is not on trial: the bootloader marks it valid.
     on_trial = esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
-    ESP_LOGI(TAG, "running from %s%s", running->label, on_trial ? ", new firmware on trial" : "");
+    bus_optional = on_trial && next_trial == kBusOptional;
+    next_trial = 0;
+    ESP_LOGI(TAG, "running from %s%s%s", running->label, on_trial ? ", new firmware on trial" : "",
+             bus_optional ? ", also without the bus" : "");
 
     gpio_config_t config = {};
     config.pin_bit_mask = 1ULL << kBootButton;
@@ -234,30 +266,8 @@ static Answer receive_image(httpd_req_t *req, esp_ota_handle_t ota)
     return {};
 }
 
-static Answer install(httpd_req_t *req)
+static Answer write_image(httpd_req_t *req, const esp_partition_t *slot)
 {
-    if (update_ready) {
-        return {"409 Conflict", "an update is already installed, the board restarts as soon as the door stands"};
-    }
-    if (on_trial) { // esp_ota_begin() would refuse as well
-        return {"409 Conflict", "the running firmware is still on trial: try again in a few minutes"};
-    }
-    if (door_busy()) {
-        return {"409 Conflict", "the door is moving: try again when it stands"};
-    }
-    const esp_partition_t *slot = esp_ota_get_next_update_partition(nullptr);
-    if (req->content_len == 0 || req->content_len > slot->size) { // 0: also without Content-Length
-        return {"413 Content Too Large", "Content-Length is missing or larger than the slot for the firmware"};
-    }
-
-    // The way out if a drive never agrees. It may then need a power cycle after the update.
-    char query[8] = "";
-    const bool force = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK && strcmp(query, "force") == 0;
-    if (!leave_bus() && !force) {
-        return_to_bus();
-        return {"503 Service Unavailable", "the drive did not agree to a pause: try again, or see --force in the README"};
-    }
-
     esp_ota_handle_t ota;
     if (esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) { // leaves no handle behind
         return {"400 Bad Request", "cannot start the update"};
@@ -276,15 +286,50 @@ static Answer install(httpd_req_t *req)
     return {"200 OK", "update installed, the board restarts as soon as the door stands"};
 }
 
+static Answer install(httpd_req_t *req)
+{
+    if (restarting) {
+        return {"409 Conflict", "the board is about to restart: try again in a minute"};
+    }
+    if (update_ready) {
+        return {"409 Conflict", "an update is already installed, the board restarts as soon as the door stands"};
+    }
+    if (on_trial) { // esp_ota_begin() would refuse as well
+        return {"409 Conflict", "the running firmware is still on trial: try again in a few minutes"};
+    }
+    const esp_partition_t *slot = esp_ota_get_next_update_partition(nullptr);
+    if (req->content_len == 0 || req->content_len > slot->size) { // 0: also without Content-Length
+        return {"413 Content Too Large", "Content-Length is missing or larger than the slot for the firmware"};
+    }
+
+    // The way out if a drive never agrees.
+    char query[8] = "";
+    const bool force = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK && strcmp(query, "force") == 0;
+    const Leave left = leave_bus(false);
+    if (left == Leave::DoorMoves) {
+        return {"409 Conflict", "the door is moving: try again when it stands"};
+    }
+    Answer answer = {"503 Service Unavailable", "the drive did not agree to a pause: try again, or see --force in the README"};
+    if (left == Leave::Agreed || force) {
+        const uint32_t frames_before = with_hcp([](hcp::Engine &engine, uint32_t) { return engine.status().goodFrames; });
+        answer = write_image(req, slot);
+        const uint32_t frames = with_hcp([](hcp::Engine &engine, uint32_t) { return engine.status().goodFrames; });
+        ESP_LOGI("hcp", "%" PRIu32 " good frames during the upload", frames - frames_before);
+    }
+    if (answer.status[0] != '2') {
+        return_to_bus();
+    } else if (left != Leave::Agreed) {
+        next_trial = kBusOptional;
+    }
+    return answer;
+}
+
 // The server handles one request at a time, so there are no parallel uploads.
 static esp_err_t handle_upload(httpd_req_t *req)
 {
     ESP_LOGI(TAG, "upload, %u bytes", static_cast<unsigned>(req->content_len));
     const Answer answer = install(req);
     const bool installed = answer.status[0] == '2';
-    if (!installed && !update_ready) {
-        return_to_bus();
-    }
     ESP_LOG_LEVEL(installed ? ESP_LOG_INFO : ESP_LOG_WARN, TAG, "%s: %s", answer.status, answer.text);
 
     char body[128];

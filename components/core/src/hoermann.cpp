@@ -25,12 +25,14 @@ constexpr uint16_t kCommandRegCount = 16;  // 3 are known to be used
 constexpr uint16_t kStatusRegCount = 9;
 constexpr uint16_t kReadRegCount = 8;
 // Low byte of the first command register, what the drive wants
+constexpr uint8_t kConnect = 0x02;
 constexpr uint8_t kTransfer = 0x04;
 constexpr uint8_t kPauseConfirmed = 0x19;  // high byte of the second register of a transfer
 // Low byte of the second read register, the kind of answer
 constexpr uint16_t kStatusAnswer = 0x0001;
 constexpr uint16_t kPauseAnswer = 0x0029;
 constexpr uint16_t kAckAnswer = 0x00FD;
+constexpr uint16_t kNakAnswer = 0x00FE;
 constexpr uint16_t kBusScan[] = {0x0000, 0x0005, 0x0430, 0x10FF, 0xA845};
 constexpr uint32_t kKeyPressMs = 100;
 
@@ -123,24 +125,25 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
 
         // The read block is prepared first, then the write ORs counter and command into it.
         uint16_t readRegs[kReadRegCount] = {};
-        bool transfer = false;
+        const uint8_t order = frame[12];
+        const bool transfer = writeStart == kCommandAddr && writeQty >= 2 && order == kTransfer;
         if (readStart == kReadAddr && writeStart == kCommandAddr) {
-            if (writeQty == 2 && readQty == kReadRegCount) {  // command poll
+            readRegs[1] = kStatusAnswer;  // also for shapes unknown here: 0 is no defined answer
+            if (transfer) {
+                const bool confirmed = frame[13] == kPauseConfirmed;
+                readRegs[1] = confirmed ? kAckAnswer : kNakAnswer;
+                if (confirmed && pausing_ && writeQty >= 3 && word(frame + 14) == kSlaveId) pauseConfirmed_ = true;
+            } else if (writeQty == 2 && readQty == kReadRegCount && order != kConnect) {  // command poll
                 if (pausing_ && !running_) {
                     readRegs[1] = kPauseAnswer;
                     readRegs[2] = kSlaveId;
+                    pauseConfirmed_ = false;  // it asks again, so it has to agree again
                 } else {
-                    readRegs[1] = kStatusAnswer;
                     fillCommandRegs(readRegs, nowMs);
-                }
-            } else if (writeQty >= 3 && frame[12] == kTransfer) {
-                transfer = true;
-                if (frame[13] == kPauseConfirmed) {
-                    readRegs[1] = kAckAnswer;
-                    if (pausing_ && word(frame + 14) == kSlaveId) pauseConfirmed_ = true;
                 }
             } else if (writeQty == 2 && readQty == 2) {  // empty poll
                 readRegs[0] = 0x0004;
+                readRegs[1] = 0;
             } else if (writeQty == 3 && readQty == std::size(kBusScan)) {
                 std::copy(std::begin(kBusScan), std::end(kBusScan), readRegs);
             }
@@ -196,10 +199,11 @@ void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
 }
 
 void Engine::noteGoodFrame(uint32_t nowMs) {
-    if (status_.goodFrames++) {
+    if (status_.goodFrames++ && !pausing_ && !afterPause_) {
         status_.longestSilenceMs = std::max(status_.longestSilenceMs, nowMs - status_.lastFrameMs);
     }
     status_.lastFrameMs = nowMs;
+    afterPause_ = false;
 }
 
 // Matches a reported state with what was sent, then with the intent. An intent whose key is not
@@ -341,7 +345,11 @@ void Engine::pause() {
     pauseConfirmed_ = false;
 }
 
-void Engine::resume() { pausing_ = pauseConfirmed_ = false; }
+void Engine::resume() {
+    pausing_ = pauseConfirmed_ = false;
+    status_.valid = false;  // what was reported before may be outdated
+    afterPause_ = true;
+}
 
 void Engine::open(uint32_t nowMs) {
     if (!pausing_) door_ = {&kOpenKey, nowMs};

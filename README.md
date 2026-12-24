@@ -73,7 +73,9 @@ A controller that pairs over IP only needs the board on Wi-Fi first: use this co
 
 ## Install in the drive
 
-1. Switch off the drive, plug in the board, switch on the drive.
+**Never connect USB-C while the board is plugged into the drive.** TyNet warns against it.
+
+1. Switch off the drive, plug the board directly into its bus socket, switch on the drive. An adapter such as HAP1 has to go: it translates to the bus of older drives, which this firmware does not speak.
 2. Start the bus scan (registration of the device) as described in the manual of the drive.
 3. Check that Matter shows the real position of the door.
 4. Keep the door in sight for the first movements.

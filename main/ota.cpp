@@ -31,6 +31,7 @@ static constexpr uint32_t kRetryMs = 10000; // after a restart or a flash write 
 static constexpr int64_t kMaxUploadUs = 600 * 1000000LL;
 static constexpr size_t kSectorSize = 4096;
 static constexpr uint32_t kPauseTimeoutMs = 3000; // the drive asks several times a second
+static constexpr uint32_t kDriveAsksMs = 10000;    // silent for longer: it does not poll at the moment
 static constexpr uint32_t kBusGapMs = 40;         // no frame for this long: none is under way
 
 static std::atomic<bool> wifi_up{false};
@@ -76,6 +77,7 @@ static bool check_bus(uint32_t now_ms)
 
 // After a forced update the drive has probably dropped the board. It needs a power cycle, which would
 // end the trial, so that trial cannot wait for the bus. Survives the restart, not a power cycle.
+// Has to keep its address between builds (behind the log ring); if not, the trial just needs the bus.
 static constexpr uint32_t kBusOptional = 0x4E4F4255;
 static RTC_NOINIT_ATTR uint32_t next_trial;
 static bool bus_optional = false;
@@ -126,7 +128,7 @@ static Leave leave_bus(bool door_may_move)
         if (!door_may_move && busy_limit.blocks(engine.doorBusy(now_ms), now_ms)) {
             return false;
         }
-        drive_asks = engine.status().goodFrames > 0 && now_ms - engine.status().lastFrameMs < kPauseTimeoutMs;
+        drive_asks = engine.status().goodFrames > 0 && now_ms - engine.status().lastFrameMs < kDriveAsksMs;
         engine.pause();
         return true;
     });
@@ -155,9 +157,11 @@ static Leave leave_bus(bool door_may_move)
 
 static void return_to_bus()
 {
-    if (!restarting) {
-        with_hcp([](hcp::Engine &engine, uint32_t) { engine.resume(); });
-    }
+    with_hcp([](hcp::Engine &engine, uint32_t) {
+        if (!restarting) { // checked under the lock: the supervisor sets it before its own pause
+            engine.resume();
+        }
+    });
 }
 
 // Everything that restarts the board, the trial of a new image, and the log of the bus.
@@ -318,7 +322,7 @@ static Answer install(httpd_req_t *req)
     }
     if (answer.status[0] != '2') {
         return_to_bus();
-    } else if (left != Leave::Agreed) {
+    } else if (force) { // even if it agreed: it may not take the board back
         next_trial = kBusOptional;
     }
     return answer;

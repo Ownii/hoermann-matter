@@ -1331,6 +1331,24 @@ static void log_cut_line_opens_nothing() {
     CHECK(readAll(ring, 64).find("SECRET") == std::string::npos);
 }
 
+static void gaps_measured() {
+    hcp::Engine e;
+    broadcast(e, 0, 0x40, 5000);
+    CHECK(e.status().longestSilenceMs == 0);  // the first frame has none before it
+    broadcast(e, 0, 0x40, 5300);
+    broadcast(e, 0, 0x01, 9300);
+    CHECK(e.status().longestSilenceMs == 4000);
+    broadcast(e, 20, 0x01, 9500);
+    broadcast(e, 60, 0x01, 9900);
+    broadcast(e, 70, 0x00, 10000);
+    CHECK(e.status().reportGapMs == 400);
+    broadcast(e, 70, 0x00, 15000);  // standing does not count
+    CHECK(e.status().reportGapMs == 400);
+    broadcast(e, 70, 0x02, 15100);
+    broadcast(e, 60, 0x02, 15200);
+    CHECK(e.status().reportGapMs == 100);
+}
+
 static void foreign_stop_counted() {
     hcp::Engine e;
     broadcast(e, 60, 0x01, 0);    // opening, by somebody else
@@ -1369,6 +1387,7 @@ int main() {
     log_lines_in_parts();
     log_cut_line_opens_nothing();
     foreign_stop_counted();
+    gaps_measured();
     crc_known_vector();
     bad_crc_ignored();
     other_address_ignored();

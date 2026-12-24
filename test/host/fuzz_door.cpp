@@ -10,8 +10,9 @@
 #include "core/hoermann.h"
 
 // The model's own assumptions - keep them in line with what was measured.
+// SupraMatic 4: stands 0.3 s after a stop, starts 0.6 s after the command, 13 s up, 22 s down.
 constexpr int kRuns = 15000;  // per cell
-constexpr int kMaxRunDownMs = 800, kMaxStartDelayMs = 1000;
+constexpr int kMaxRunDownMs = 500, kMaxStartDelayMs = 1000;
 constexpr int kFastestTravelMs = 10000, kSlowestTravelMs = 25000;
 constexpr int kMaxLossPercent = 20;  // of the frames, in two of three runs
 constexpr int kStepMs = 10;

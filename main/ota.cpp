@@ -62,6 +62,11 @@ static bool check_bus(uint32_t now_ms)
                       "bus %s, since boot: %" PRIu32 " good frames, %" PRIu32 " rejected, %" PRIu32 " UART errors",
                       up ? "up" : "down", status.goodFrames, status.frames - status.goodFrames, hcp_uart_errors.load());
     }
+    static uint32_t logged_silence_ms = 500;
+    if (status.longestSilenceMs >= 2 * logged_silence_ms) {
+        logged_silence_ms = status.longestSilenceMs;
+        ESP_LOGI("hcp", "the drive was silent for %" PRIu32 " ms", status.longestSilenceMs);
+    }
     return up;
 }
 

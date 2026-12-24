@@ -27,6 +27,8 @@ struct Status {
     bool valid = false;  // door state received from a status broadcast
     uint32_t lastFrameMs = 0;  // last good frame
     uint32_t foreignStops = 0;  // how often the door stopped on its way without a key from here
+    uint32_t longestSilenceMs = 0;  // between two good frames
+    uint32_t reportGapMs = 0;  // longest time between two reports of the current or last movement
     uint32_t frames = 0;
     uint32_t goodFrames = 0;  // the others: CRC, address or content wrong, or our own echoed reply
 };
@@ -83,6 +85,7 @@ private:
 
     void fillCommandRegs(uint16_t* readRegs, uint32_t nowMs);
     void applyStatusRegister(int index, uint16_t value, uint32_t nowMs);
+    void noteGoodFrame(uint32_t nowMs);
     void onDoorState(DoorState state, uint32_t nowMs);
     void expireDoor(uint32_t nowMs);
     bool mayStop(uint32_t nowMs) const;

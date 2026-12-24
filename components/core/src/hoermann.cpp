@@ -36,7 +36,7 @@ constexpr uint32_t kBusSilenceMs = 30000;  // longest silence in standby. A long
 constexpr uint32_t kRecentMs = 1000;      // the drive reports every few 100 ms
 constexpr float kEndZone = 0.02f;         // no stop this close to an end stop ...
 constexpr float kFastestDoorPerMs = 0.1f / 1000;  // ... plus what this door travels since the report
-constexpr uint32_t kRunDownMs = 2000;     // still moving after that: the impulse had no effect.
+constexpr uint32_t kRunDownMs = 800;      // still moving after that: the impulse had no effect.
                                           // Set it just above the measured run-down.
 constexpr uint32_t kLampReportMs = 2000;  // lamp key to reported light
 
@@ -92,8 +92,7 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
                 applyStatusRegister(start - kStatusAddr + i, word(frame + 7 + 2 * i), nowMs);
             }
         }
-        status_.lastFrameMs = nowMs;
-        ++status_.goodFrames;
+        noteGoodFrame(nowMs);
         if (address == kBroadcast) return {};
 
         std::vector<uint8_t> reply;
@@ -132,8 +131,7 @@ std::vector<uint8_t> Engine::handleFrame(const uint8_t* frame, size_t len, uint3
             readRegs[0] |= value & 0xFF00;
             readRegs[1] |= (value & 0x00FF) << 8;
         }
-        status_.lastFrameMs = nowMs;
-        ++status_.goodFrames;
+        noteGoodFrame(nowMs);
         if (address == kBroadcast) return {};
 
         std::vector<uint8_t> reply;
@@ -178,9 +176,21 @@ void Engine::applyStatusRegister(int index, uint16_t value, uint32_t nowMs) {
     }
 }
 
+void Engine::noteGoodFrame(uint32_t nowMs) {
+    if (status_.goodFrames++) {
+        status_.longestSilenceMs = std::max(status_.longestSilenceMs, nowMs - status_.lastFrameMs);
+    }
+    status_.lastFrameMs = nowMs;
+}
+
 // Matches a reported state with what was sent, then with the intent. An intent whose key is not
 // sent yet, or whose start is still to come, survives a standing door.
 void Engine::onDoorState(DoorState state, uint32_t nowMs) {
+    if (movingMs_) {
+        status_.reportGapMs = std::max(status_.reportGapMs, nowMs - *movingMs_);
+    } else if (isMoving(state)) {
+        status_.reportGapMs = 0;
+    }
     if (status_.valid && isMoving(status_.state) && state == DoorState::Stopped && !halt_ && !start_) {
         ++status_.foreignStops;
     }

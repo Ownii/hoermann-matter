@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
+#include <string_view>
 
 #include <esp_app_desc.h>
 #include <esp_attr.h>
@@ -61,7 +62,10 @@ static int log_line(const char *format, va_list args)
 // Matter prints the start of its lines past the log functions, so its errors need their own way.
 static void log_matter(const char *module, uint8_t category, const char *format, va_list args)
 {
-    if (category == chip::Logging::kLogCategory_Error) {
+    // Controllers also ask for what this device does not have. That would fill the log.
+    const std::string_view text = format;
+    const bool unknown_read = text.find("Fail to retrieve data") == 0 || text.find("Read request on unknown") == 0;
+    if (category == chip::Logging::kLogCategory_Error && !unknown_read) {
         char prefix[40];
         snprintf(prefix, sizeof(prefix), "E (%" PRIu32 ") chip[%s]: ", esp_log_timestamp(), module);
         va_list copy;

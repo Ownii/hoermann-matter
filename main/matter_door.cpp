@@ -1,5 +1,7 @@
 #include "matter_door.h"
 
+#include <cinttypes>
+
 #include <app-common/zap-generated/attributes/Accessors.h>
 #include <app-common/zap-generated/callback.h>
 #include <app/clusters/window-covering-server/window-covering-server.h>
@@ -104,8 +106,10 @@ static void report_changes(chip::System::Layer *layer, void *)
 {
     static uint32_t foreign_stops = 0;
     uint32_t stops = 0;
+    uint32_t report_gap_ms = 0;
     const door::Updates updates = with_hcp([&](hcp::Engine &engine, uint32_t now_ms) {
         stops = engine.status().foreignStops;
+        report_gap_ms = engine.status().reportGapMs;
         return door::diff(engine.status(), reported, now_ms);
     });
     if (stops != foreign_stops) { // somebody at the door: a target still waiting must not start it again
@@ -122,8 +126,12 @@ static void report_changes(chip::System::Layer *layer, void *)
                esp_matter_nullable_uint16(*updates.target));
     }
     if (updates.opStatus) {
-        ESP_LOGI(TAG, "%s at %d %%", *updates.opStatus == 0 ? "stands" : *updates.opStatus == 5 ? "opens" : "closes",
-                 door::percentOpen(reported.current.value_or(0)));
+        const int percent = door::percentOpen(reported.current.value_or(0));
+        if (*updates.opStatus == 0) {
+            ESP_LOGI(TAG, "stands at %d %%, reports were up to %" PRIu32 " ms apart", percent, report_gap_ms);
+        } else {
+            ESP_LOGI(TAG, "%s at %d %%", *updates.opStatus == 5 ? "opens" : "closes", percent);
+        }
         report(cover_id, WindowCovering::Id, Cover::OperationalStatus::Id, esp_matter_bitmap8(*updates.opStatus));
     }
     if (updates.light) {

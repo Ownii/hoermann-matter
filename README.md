@@ -6,6 +6,14 @@ Minimal Matter firmware (esp-matter, Matter over Wi-Fi) for the TyNet RS485 brid
 
 Private hobby project, not affiliated with Hörmann or TyNet, not certified, no warranty. It moves a real door: use it at your own risk and leave the safety devices of the drive active. Anyone who can control your smart home, including voice assistants and scenes such as "open all blinds", can open the garage.
 
+## What it does
+
+- The door is a Matter window covering: open, close, stop and go to a position in %. Movements by wall button or remote are reported too.
+- The lamp of the drive is an on/off light.
+- Not supported: venting position, half-open position, drives older than series 4.
+
+Tested in a SupraMatic 4 with Google Home and a custom Matter controller. Apple Home is untested.
+
 ## Setup
 
 Toolchain: [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v6.0.2/esp32s3/get-started/index.html) v6.0.2 for the esp32s3. `espressif/esp_matter` 1.6.1~1 is fetched from the component registry on the first build. Activate in every new shell:
@@ -95,6 +103,8 @@ They are in `components/core/src/hoermann.cpp`. In the log, `hcp:` shows when th
 
 ## Update over Wi-Fi
 
+**Not yet tested in a real drive:** the pause described below has only passed tests without a drive. Without it, the drive dropped the board during an update until its next power cycle. Stay near the drive for the first update.
+
 ```sh
 make fw
 tools/ota_push.sh <board ip>            # or: tools/ota_push.sh <board ip> build-sim/hoermann-matter.bin
@@ -136,3 +146,9 @@ uv run --with pyserial tools/hoermann_sim.py --serial /dev/cu.usbmodem…
 ```
 
 The test firmware has a console command `crash` to try the log. The simulator takes `remote open|close|stop`, `light`, `quiet <seconds>`, `power` and `q`. Like the drive, it drops a board that stops answering without a pause, for example after a reset by hand; `power` is the power cycle that brings it back. This firmware does not use RS485, so it does not work in the drive. The simulator also shows the log of the firmware (`--log <file>` keeps all of it, including Matter), and reconnects when the board restarts.
+
+## License and credits
+
+[MIT](LICENSE). The protocol code in `components/core` is ported from [esphome-hcpbridge](https://github.com/14yannick/esphome-hcpbridge) (MIT, by Jochen Scheib and contributors), which builds on [HCPBridgeMqtt](https://github.com/Gifford47/HCPBridgeMqtt) by Gifford47 and [HCPBridge](https://github.com/hkiam/HCPBridge) by hkiam. The pause handshake follows the work of RaHehl. Details are in [`components/core/NOTICE`](components/core/NOTICE).
+
+The libraries fetched by the build have their own licenses, mostly Apache 2.0.

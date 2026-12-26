@@ -7,3 +7,4 @@ build-sim/
 secrets/
 /stock.bin
 .DS_Store
+docs/superpowers/

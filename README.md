@@ -2,7 +2,7 @@
 
 <img src="docs/images/board-on.png" alt="Illustration of the RS485 bridge" width="240">
 
-Minimal Matter firmware (esp-matter, Matter over Wi-Fi) for the TyNet RS485 bridge (ESP32-S3) in a Hörmann garage door drive (series 4).
+Minimal Matter firmware (esp-matter, Matter over Wi-Fi) for the [TyNet RS485 bridge](https://shop.tynet.eu/rs485-bridge-diy-hoermann-home-assistant-adapter-esp32-s3-dev-board) (ESP32-S3) in a Hörmann garage door drive (series 4).
 
 Private hobby project, not affiliated with Hörmann or TyNet, not certified, no warranty. It moves a real door: use it at your own risk and leave the safety devices of the drive active. Anyone who can control your smart home, including voice assistants and scenes such as "open all blinds", can open the garage.
 
